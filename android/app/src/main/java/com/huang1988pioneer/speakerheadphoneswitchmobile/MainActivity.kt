@@ -229,7 +229,7 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         toggleButton.text = when {
             snapshot.isBusy -> "切換中…"
             target != null -> "切換到 ${target.kind.shortName}"
-            else -> "目前沒有可切換的耳機"
+            else -> "目前沒有可切換的外接裝置"
         }
         toggleButton.isEnabled = !snapshot.isBusy && target != null
         toggleButton.alpha = if (toggleButton.isEnabled) 1f else 0.52f

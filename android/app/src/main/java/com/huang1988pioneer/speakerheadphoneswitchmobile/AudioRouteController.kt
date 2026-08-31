@@ -125,8 +125,8 @@ class AudioRouteController(private val context: Context) {
         if (target == null) {
             publish(
                 RouteStatus(
-                    "沒有可切換的耳機",
-                    "請先插入有線耳機或連接藍牙耳機，再重新掃描。",
+                    "沒有可切換的外接裝置",
+                    "請先插入有線耳機，或連接藍牙喇叭／藍牙耳機，再重新掃描。",
                     StatusLevel.WARNING,
                 ),
                 busy = false,

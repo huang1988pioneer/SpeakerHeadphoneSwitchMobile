@@ -98,8 +98,8 @@ final class AudioRouteController: ObservableObject {
     func toggle() {
         guard let target = targetRoute else {
             status = RouteStatus(
-                title: "沒有可切換的耳機",
-                detail: "請先插入有線耳機或連接藍牙耳機，再重新掃描。",
+                title: "沒有可切換的外接裝置",
+                detail: "請先插入有線耳機，或連接藍牙喇叭／藍牙耳機，再重新掃描。",
                 level: .warning
             )
             return
@@ -122,7 +122,7 @@ final class AudioRouteController: ObservableObject {
         guard route.kind == slot.acceptedKind else {
             updateStatus(
                 title: "無法設定預設裝置",
-                detail: "「(slot.title)」只能指定(slot.acceptedKind.title)。",
+                detail: "「\(slot.title)」只能指定\(slot.acceptedKind.title)。",
                 level: .warning
             )
             return
@@ -131,8 +131,8 @@ final class AudioRouteController: ObservableObject {
         preferences.set(route.name, forKey: nameKey(slot))
         rebuildDefaults()
         updateStatus(
-            title: "已設定(slot.title)",
-            detail: "「(route.name)」現在是本 App 的(slot.title)。不會改變其他 App 或 iPhone 系統的預設輸出。",
+            title: "已設定\(slot.title)",
+            detail: "「\(route.name)」現在是本 App 的\(slot.title)。不會改變其他 App 或 iPhone 系統的預設輸出。",
             level: .success
         )
     }
@@ -142,7 +142,7 @@ final class AudioRouteController: ObservableObject {
         preferences.removeObject(forKey: nameKey(slot))
         rebuildDefaults()
         updateStatus(
-            title: "已清除(slot.title)",
+            title: "已清除\(slot.title)",
             detail: "下次切換會使用其他可用裝置。",
             level: .info
         )

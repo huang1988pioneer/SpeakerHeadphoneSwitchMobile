@@ -42,7 +42,7 @@
 		<string>audio</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>用來顯示並切換已連接的藍牙耳機音訊路由。</string>
+	<string>用來顯示並切換已連接的藍牙喇叭與耳機音訊路由。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>通訊耳機路由需要音訊工作階段權限；本 App 不會錄音。</string>
 </dict>

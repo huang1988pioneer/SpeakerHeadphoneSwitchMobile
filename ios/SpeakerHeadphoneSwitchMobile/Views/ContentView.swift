@@ -57,7 +57,7 @@ struct ContentView: View {
             Text("喇叭／耳機切換器")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundStyle(Color.routeTextPrimary)
-            Text("手機喇叭、有線耳機與藍牙耳機")
+            Text("手機喇叭、有線耳機、藍牙喇叭與藍牙耳機")
                 .font(.system(size: 14, weight: .regular, design: .rounded))
                 .foregroundStyle(Color.routeTextSecondary)
         }
@@ -274,7 +274,7 @@ struct ContentView: View {
     private var primaryTitle: String {
         if controller.isBusy { return "切換中…" }
         if let target = controller.targetRoute { return "切換至\(target.kind.title)" }
-        return "等待耳機連接"
+        return "等待外接裝置連接"
     }
 
     private var routePickerCard: some View {
