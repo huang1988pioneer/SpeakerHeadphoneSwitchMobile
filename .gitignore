@@ -1,0 +1,15 @@
+.DS_Store
+.gradle/
+build/
+android/.gradle/
+android/local.properties
+android/**/build/
+android/**/captures/
+ios/build/
+ios/DerivedData/
+ios/*.xcworkspace/xcuserdata/
+ios/*.xcodeproj/xcuserdata/
+dist/
+*.ipa
+*.apk
+*.aab
