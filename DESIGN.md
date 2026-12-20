@@ -6,7 +6,7 @@
 
 ## Safety contract
 
-桌面版能寫入 Windows endpoint volume；Android/iOS 不提供同等的全域 API。因此 Mobile target 使用自己的音訊閘門（route track/session gain）模擬相同的防爆音順序，並在 UI 與文件中標示「本 App」。任何平台 API 失敗都會停止流程，不顯示成功。
+桌面版能寫入 Windows endpoint volume；Android/iOS 不提供同等的全域 API。因此 Mobile target 使用自己的音訊閘門（route track/session gain）模擬相同的防爆音順序，並在 UI 與文件中標示「本 App」。媒體路由或音量無法確認時，停止切換並嘗試復原。Android 通訊裝置設定只在支援時附帶請求，不能代替媒體輸出驗證。
 
 ## Platform mapping
 
@@ -22,6 +22,10 @@
 ## App-local default roles
 
 使用者可以在每個裝置列上指定其角色：預設喇叭、預設耳機、預設藍牙喇叭、預設藍牙耳機。Android 使用 `SharedPreferences`，iOS 使用 `UserDefaults`；這些是本 App 的偏好，不是手機的全域預設輸出。快速切換會先尋找已連線且符合角色的裝置，找不到時才退回其他可用路由。
+
+## 試聽
+
+試聽只由使用者按下按鈕觸發。它在目前裝置播放兩個淡入淡出的短音，使用獨立音軌和目標音量。目標為 0% 或輸出未確認時停用。切換、掃描、調整滑桿都不會自動播放。Android 會在音軌開頭保留 300 毫秒靜音以核對輸出。
 
 ## Non-goals
 
