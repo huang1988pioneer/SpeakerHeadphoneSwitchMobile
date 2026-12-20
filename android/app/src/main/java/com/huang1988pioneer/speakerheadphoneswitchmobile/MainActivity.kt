@@ -18,6 +18,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -33,6 +35,12 @@ class MainActivity : Activity(), AudioRouteController.Listener {
     private lateinit var currentName: TextView
     private lateinit var currentIcon: android.widget.ImageView
     private lateinit var toggleButton: Button
+    private var currentVolume = "尚未啟用"
+    private lateinit var volumeLabel: TextView
+    private lateinit var volumeSlider: SeekBar
+    private lateinit var align: Button
+    private lateinit var safety: TextView
+    private lateinit var fallback: TextView
     private lateinit var statusTitle: TextView
     private lateinit var statusDetail: TextView
     private lateinit var defaultsContainer: LinearLayout
@@ -154,6 +162,31 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         }
         statusCard.addView(statusDetail)
         content.addView(statusCard)
+        fallback = label("", 13f, colors.warning, Typeface.NORMAL)
+        content.addView(fallback)
+
+        content.addView(spacer(14))
+        val volume = card()
+        volumeLabel = label("", 14f, colors.textPrimary, Typeface.BOLD)
+        volume.addView(volumeLabel)
+        volumeSlider = SeekBar(this).apply {
+            max = 100
+            contentDescription = "本 App 目標音量"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        showTarget(value)
+                        controller.setTarget(value)
+                    }
+                }
+                override fun onStartTrackingTouch(bar: SeekBar) {}
+                override fun onStopTrackingTouch(bar: SeekBar) {}
+            })
+        }
+        volume.addView(volumeSlider, LinearLayout.LayoutParams(-1, dp(48)))
+        align = secondaryButton("") { controller.alignVolume() }
+        volume.addView(align)
+        content.addView(volume)
 
         content.addView(spacer(18))
         val devices = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -190,11 +223,18 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         preferences.addView(defaultsContainer)
         content.addView(preferences)
         content.addView(spacer(20))
-        content.addView(label("靜音  →  確認輸出裝置  →  恢復至 33%", 13f, colors.textSecondary, Typeface.BOLD))
+        safety = label("", 13f, colors.textSecondary, Typeface.BOLD)
+        content.addView(safety)
         content.addView(spacer(6))
         content.addView(label("只調整本 App 音訊，不影響系統音量或其他 App。",
             13f, colors.textMuted, Typeface.NORMAL))
         return scroll
+    }
+
+    private fun showTarget(value: Int) {
+        volumeLabel.text = "本 App 音量 $currentVolume  ·  目標 $value%"
+        align.text = "對齊音量至 $value%"
+        safety.text = "靜音  →  確認輸出裝置  →  設為 $value%"
     }
 
     private fun render(snapshot: RouteSnapshot) {
@@ -212,6 +252,16 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         toggleButton.isEnabled = !snapshot.isBusy && target != null
         toggleButton.alpha = if (toggleButton.isEnabled) 1f else 0.52f
 
+        currentVolume = snapshot.gatePercent?.let { "$it%" } ?: "尚未啟用"
+        if (!volumeSlider.isPressed) {
+            volumeSlider.progress = snapshot.targetPercent
+            showTarget(snapshot.targetPercent)
+        }
+        volumeSlider.isEnabled = !snapshot.isBusy
+        align.isEnabled = !snapshot.isBusy
+        fallback.visibility = if (snapshot.offlineDefaults.isEmpty()) View.GONE else View.VISIBLE
+        fallback.text = snapshot.offlineDefaults.joinToString("、") { it.savedName.orEmpty() } +
+            " 未連線，將自動選擇可用裝置。"
         statusTitle.text = snapshot.status.title
         statusTitle.setTextColor(statusColor(snapshot.status.level))
         statusDetail.text = snapshot.status.detail
@@ -235,6 +285,28 @@ class MainActivity : Activity(), AudioRouteController.Listener {
 
     private fun renderDefaults(snapshot: RouteSnapshot) {
         defaultsContainer.removeAllViews()
+        fun preference(title: String, speaker: Boolean, checked: Boolean) {
+            defaultsContainer.addView(Switch(this).apply {
+                text = title
+                isChecked = checked
+                isEnabled = !snapshot.isBusy
+                minHeight = dp(48)
+                setOnCheckedChangeListener { _, value -> controller.preferBluetooth(speaker, value) }
+            })
+        }
+        preference("喇叭優先使用藍牙", true, snapshot.bluetoothSpeaker)
+        preference("耳機優先使用藍牙", false, snapshot.bluetoothHeadphones)
+        snapshot.routes.filter {
+            it.kind == RouteKind.BLUETOOTH_HEADPHONES || it.kind == RouteKind.BLUETOOTH_SPEAKER
+        }.forEach { route ->
+            defaultsContainer.addView(secondaryButton("${route.name} · ${route.kind.displayName} ▾") {
+                android.app.AlertDialog.Builder(this).setTitle("藍牙裝置種類")
+                    .setItems(arrayOf("自動判斷", "藍牙喇叭", "藍牙耳機")) { _, index ->
+                        controller.classifyBluetooth(route, listOf(null, RouteKind.BLUETOOTH_SPEAKER,
+                            RouteKind.BLUETOOTH_HEADPHONES)[index])
+                    }.show()
+            }.apply { isEnabled = !snapshot.isBusy })
+        }
         snapshot.defaults.forEachIndexed { index, default ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL

@@ -1,5 +1,6 @@
 import AVFAudio
 import Combine
+import UIKit
 import Foundation
 
 @MainActor
@@ -8,11 +9,20 @@ final class AudioRouteController: ObservableObject {
     @Published private(set) var currentRoute: AudioRouteOption?
     @Published private(set) var isBusy = false
     @Published private(set) var status = RouteStatus(
-        title: "準備中",
-        detail: "正在讀取 iPhone 音訊路由…",
+        title: "就緒",
+        detail: "點選裝置切換輸出，或使用星號指定預設裝置。",
         level: .info
     )
-    @Published private(set) var gatePercent: Int = 33
+    @Published private(set) var gatePercent = 0
+    @Published var targetPercent = UserDefaults.standard.object(forKey: "target") as? Int ?? 50 {
+        didSet { preferences.set(targetPercent, forKey: "target") }
+    }
+    @Published var bluetoothSpeaker = UserDefaults.standard.bool(forKey: "btSpeaker") {
+        didSet { preferences.set(bluetoothSpeaker, forKey: "btSpeaker") }
+    }
+    @Published var bluetoothHeadphones = UserDefaults.standard.bool(forKey: "btHeadphones") {
+        didSet { preferences.set(bluetoothHeadphones, forKey: "btHeadphones") }
+    }
     @Published private(set) var defaults: [DefaultRoute] = DefaultRouteSlot.allCases.map {
         DefaultRoute(slot: $0, route: nil, savedName: nil)
     }
@@ -24,6 +34,7 @@ final class AudioRouteController: ObservableObject {
     private var setupDone = false
 
     init() {
+        gatePercent = Int((gate.volume * 100).rounded())
         observeRouteChanges()
         configureSession()
     }
@@ -64,7 +75,13 @@ final class AudioRouteController: ObservableObject {
         var seen = Set<String>()
         routes = descriptions.compactMap { port in
             guard seen.insert(port.uid).inserted else { return nil }
-            let kind = MobileRouteKind(portType: port.portType, portName: port.portName)
+            var kind = MobileRouteKind(portType: port.portType, portName: port.portName)
+            if kind == .bluetooth || kind == .bluetoothSpeaker,
+               let saved = preferences.string(forKey: "kind." + port.uid),
+               let manual = MobileRouteKind(rawValue: saved),
+               manual == .bluetooth || manual == .bluetoothSpeaker {
+                kind = manual
+            }
             // Input-only microphones are not useful output choices. Keep the
             // built-in mic out, but retain headset/Bluetooth/USB ports.
             guard kind != .other || port.portType == .lineOut else { return nil }
@@ -83,6 +100,11 @@ final class AudioRouteController: ObservableObject {
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
 
+        if !routes.contains(where: { $0.kind == .speaker }), session.isInputAvailable,
+           UIDevice.current.userInterfaceIdiom == .phone {
+            routes.append(AudioRouteOption(id: "builtin-speaker", name: "手機喇叭", kind: .speaker,
+                                           portType: AVAudioSession.Port.builtInSpeaker.rawValue, isCurrent: false))
+        }
         currentRoute = routes.first(where: { $0.isCurrent }) ?? currentPorts.first.map { port in
             AudioRouteOption(
                 id: port.uid,
@@ -156,22 +178,38 @@ final class AudioRouteController: ObservableObject {
         defaultRoute(for: slot)?.id == route.id
     }
 
+    func classifyBluetooth(_ route: AudioRouteOption, as kind: MobileRouteKind?) {
+        preferences.set(kind?.rawValue, forKey: "kind." + route.id)
+        refresh()
+    }
+
     var targetRoute: AudioRouteOption? {
-        guard let currentRoute else {
-            return defaultRoute(for: .speaker)
-                ?? routes.first(where: { $0.kind == .speaker })
-                ?? routes.first
+        let speakers: [DefaultRouteSlot] = bluetoothSpeaker ? [.bluetoothSpeaker, .speaker] : [.speaker, .bluetoothSpeaker]
+        let headphones: [DefaultRouteSlot] = bluetoothHeadphones ? [.bluetooth, .wired] : [.wired, .bluetooth]
+        let toHeadphones = currentRoute?.kind == .speaker || currentRoute?.kind == .bluetoothSpeaker
+        let order = toHeadphones ? headphones + speakers : speakers
+        for slot in order {
+            if let saved = defaultRoute(for: slot), !saved.isCurrent { return saved }
+            if let match = routes.first(where: { $0.kind == slot.acceptedKind && !$0.isCurrent }) {
+                return match
+            }
         }
-        if currentRoute.kind == .speaker {
-            return defaultRoute(for: .bluetooth)
-                ?? defaultRoute(for: .wired)
-                ?? defaultRoute(for: .bluetoothSpeaker)
-                ?? routes.first(where: { $0.kind == .bluetooth })
-                ?? routes.first(where: { $0.kind == .wired })
-                ?? routes.first(where: { $0.kind == .bluetoothSpeaker })
+        return nil
+    }
+
+    private func writeGate(_ percent: Int) -> Bool {
+        gate.setVolume(Float(percent) / 100)
+        gatePercent = Int((gate.volume * 100).rounded())
+        return gatePercent == percent
+    }
+
+    func alignVolume() {
+        guard !isBusy else { return }
+        if writeGate(targetPercent) {
+            updateStatus(title: "音量已對齊", detail: "本 App 音量已設為 \(gatePercent)%。", level: .success)
+        } else {
+            updateStatus(title: "音量設定失敗", detail: "無法確認本 App 音量。", level: .error)
         }
-        return defaultRoute(for: .speaker)
-            ?? routes.first(where: { $0.kind == .speaker })
     }
 
     private func performSwitch(to target: AudioRouteOption) async {
@@ -181,8 +219,12 @@ final class AudioRouteController: ObservableObject {
             detail: "先將本 App 音訊閘門降到 0%，不更動 iPhone 系統音量。",
             level: .progress
         )
-        gate.setVolume(0)
-        gatePercent = 0
+        defer { isBusy = false }
+        let previous = Int((gate.volume * 100).rounded())
+        guard writeGate(0) else {
+            updateStatus(title: "切換已停止", detail: "無法確認本 App 音量為 0%。", level: .error)
+            return
+        }
         try? await Task.sleep(nanoseconds: 80_000_000)
 
         updateStatus(
@@ -199,33 +241,25 @@ final class AudioRouteController: ObservableObject {
         } else {
             verified = false
         }
-        guard verified else {
-            if let original {
-                _ = apply(route: original)
-                _ = await waitForRoute(original)
+        if verified {
+            updateStatus(title: "步驟 3 / 3", detail: "正在設定本 App 音量至 \(targetPercent)%。", level: .progress)
+        }
+        var completed = false
+        if verified && writeGate(targetPercent) {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            refresh()
+            completed = currentRoute?.id == target.id || (target.kind == .speaker && currentRoute?.kind == .speaker)
+        }
+        guard completed else {
+            var restored = false
+            if writeGate(0), let original, apply(route: original), await waitForRoute(original) {
+                restored = writeGate(previous)
             }
-            gate.setVolume(0.33)
-            gatePercent = 33
-            isBusy = false
-            updateStatus(
-                title: "切換未完成",
-                detail: "iOS 未確認「\(target.name)」成為本 App 輸出。請使用右上角的系統輸出選擇器確認耳機連線。",
-                level: .error
-            )
+            let result = restored ? "已恢復原本輸出與音量。" : "請使用右上角的系統輸出選擇器確認連線。"
+            updateStatus(title: "切換未完成", detail: "無法套用「\(target.name)」或目標音量。\(result)", level: .error)
             refresh()
             return
         }
-
-        updateStatus(
-            title: "步驟 3 / 3",
-            detail: "路由已回報，正在將本 App 音訊閘門恢復到 33%。",
-            level: .progress
-        )
-        gate.setVolume(0.33)
-        gatePercent = 33
-        try? await Task.sleep(nanoseconds: 80_000_000)
-        isBusy = false
-        refresh()
         updateStatus(
             title: "切換完成",
             detail: "目前已使用「\(currentRoute?.name ?? target.name)」。只影響本 App，不會改變其他 App 的輸出。",
@@ -304,9 +338,9 @@ final class AudioRouteController: ObservableObject {
         defaults = DefaultRouteSlot.allCases.map { slot in
             let savedName = preferences.string(forKey: nameKey(slot))
             let savedID = preferences.string(forKey: idKey(slot))
-            let route = routes.first(where: { candidate in
+            let route = savedID == nil && savedName == nil ? nil : routes.first(where: { candidate in
                 guard candidate.kind == slot.acceptedKind else { return false }
-                if candidate.id == savedID { return true }
+                if slot == .speaker || candidate.id == savedID { return true }
                 guard let savedName else { return false }
                 return candidate.name.caseInsensitiveCompare(savedName) == .orderedSame
             })

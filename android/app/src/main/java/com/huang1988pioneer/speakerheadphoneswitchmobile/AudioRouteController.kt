@@ -45,11 +45,8 @@ class AudioRouteController(private val context: Context) {
     private var listener: Listener? = null
     @Volatile
     private var busy = false
-    private var lastStatus = RouteStatus(
-        title = "準備中",
-        detail = "正在讀取手機音訊輸出裝置…",
-        level = StatusLevel.INFO,
-    )
+    @Volatile private var gatePercent: Int? = null
+    @Volatile private var lastStatus = RouteStatus("就緒", "點選裝置切換輸出，或使用星號指定預設裝置。")
     private var preferredRouteId: String? = null
     private var routeDevices: Map<String, AudioDeviceInfo> = emptyMap()
     private var routeTrack: AudioTrack? = null
@@ -119,7 +116,49 @@ class AudioRouteController(private val context: Context) {
         mainHandler.post { listener?.onSnapshot(snapshot) }
     }
 
+    fun setTarget(value: Int) {
+        if (busy) return
+        preferences.edit().putInt("target", value.coerceIn(0, 100)).apply()
+    }
+
+    fun preferBluetooth(speaker: Boolean, enabled: Boolean) {
+        if (busy) return
+        preferences.edit().putBoolean(if (speaker) "btSpeaker" else "btHeadphones", enabled).apply()
+        refresh()
+    }
+
+    fun classifyBluetooth(route: AudioRoute, kind: RouteKind?) {
+        if (busy) return
+        val device = synchronized(lock) { routeDevices[route.id] } ?: return
+        preferences.edit().putString(kindKey(device), kind?.name).apply()
+        refresh()
+    }
+
+    private fun writeGate(track: AudioTrack?, percent: Int): Boolean {
+        val accepted = try {
+            track?.setVolume(percent / 100f) == AudioTrack.SUCCESS
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (accepted) gatePercent = percent
+        return accepted
+    }
+
+    fun alignVolume() {
+        if (busy) return
+        val target = preferences.getInt("target", 50)
+        busy = true
+        publish(RouteStatus("正在對齊音量", "本 App 目標音量 $target%", StatusLevel.PROGRESS), true)
+        worker.execute {
+            val ok = writeGate(ensureRouteTrack(), target)
+            busy = false
+            publish(if (ok) RouteStatus("音量已對齊", "本 App 音量已設為 $target%。", StatusLevel.SUCCESS)
+                else RouteStatus("音量設定失敗", "請重新掃描後再試。", StatusLevel.ERROR), false)
+        }
+    }
+
     fun toggle() {
+        if (busy) return
         val snapshot = buildSnapshot(lastStatus, busy)
         val target = snapshot.toggleTarget
         if (target == null) {
@@ -161,7 +200,12 @@ class AudioRouteController(private val context: Context) {
 
         worker.execute {
             val track = ensureRouteTrack()
-            track?.setVolume(0f)
+            val previous = gatePercent ?: 0
+            if (!writeGate(track, 0)) {
+                busy = false
+                publish(RouteStatus("切換已停止", "無法將本 App 音量降至 0%。", StatusLevel.ERROR), false)
+                return@execute
+            }
             Thread.sleep(40)
 
             publish(
@@ -175,34 +219,20 @@ class AudioRouteController(private val context: Context) {
 
             val applied = applyRoute(target)
             val verified = applied && waitUntilRouted(target)
-            if (!verified) {
-                if (original != null) {
-                    applyRoute(original)
-                    waitUntilRouted(original)
-                }
-                track?.setVolume(0.33f)
+            if (verified) {
+                publish(RouteStatus("步驟 3 / 3", "正在設定本 App 音量至 ${snapshot.targetPercent}%。",
+                    StatusLevel.PROGRESS), true)
+            }
+            if (!verified || !writeGate(track, snapshot.targetPercent) || !isRoutedTo(target)) {
+                val muted = writeGate(track, 0)
+                val restored = muted && original != null && applyRoute(original) && waitUntilRouted(original)
+                val message = if (restored && writeGate(track, previous)) "已恢復原本輸出與音量。"
+                    else "無法確認復原結果，請檢查音訊設定。"
                 busy = false
-                publish(
-                    RouteStatus(
-                        "切換未完成",
-                        "系統未確認「${target.name}」已成為本 App 的輸出，已嘗試恢復原本路由。若是藍牙耳機，請用系統路由選擇器確認連線。",
-                        StatusLevel.ERROR,
-                    ),
-                    busy = false,
-                )
+                publish(RouteStatus("切換未完成", "無法套用「${target.name}」或目標音量。$message",
+                    StatusLevel.ERROR), false)
                 return@execute
             }
-
-            publish(
-                RouteStatus(
-                    "步驟 3 / 3",
-                    "路由已回報，正在將本 App 音訊閘門恢復到 33%。",
-                    StatusLevel.PROGRESS,
-                ),
-                busy = true,
-            )
-            track?.setVolume(0.33f)
-            Thread.sleep(40)
             busy = false
             publish(
                 RouteStatus(
@@ -324,7 +354,7 @@ class AudioRouteController(private val context: Context) {
         } catch (_: Exception) {
             null
         }
-        if (expected != null && routed != null && sameDevice(expected, routed)) return true
+        if (routed != null) return expected != null && sameDevice(expected, routed)
 
         if (Build.VERSION.SDK_INT >= 31 && expected != null) {
             try {
@@ -373,7 +403,10 @@ class AudioRouteController(private val context: Context) {
                     return null
                 }
                 track.setLoopPoints(0, silence.size, -1)
-                track.setVolume(0f)
+                if (!writeGate(track, 0)) {
+                    track.release()
+                    return null
+                }
                 track.play()
                 routeTrack = track
                 track
@@ -499,11 +532,30 @@ class AudioRouteController(private val context: Context) {
             defaults = defaults,
             isBusy = isBusy,
             status = status,
+            gatePercent = gatePercent,
+            targetPercent = preferences.getInt("target", 50),
+            bluetoothSpeaker = preferences.getBoolean("btSpeaker", false),
+            bluetoothHeadphones = preferences.getBoolean("btHeadphones", false),
         )
     }
 
+    private fun kindKey(device: AudioDeviceInfo): String {
+        val address = if (Build.VERSION.SDK_INT >= 28) {
+            runCatching { device.address }.getOrNull()
+        } else null
+        return "kind." + (address?.takeIf { it.isNotBlank() }
+            ?: safeProductName(device).trim().ifBlank { routeId(device) })
+    }
+
     private fun routeFromDevice(device: AudioDeviceInfo): AudioRoute {
-        val kind = AudioRouteClassifier.classify(device.type, safeProductName(device))
+        val detected = AudioRouteClassifier.classify(device.type, safeProductName(device))
+        val kind = if (detected == RouteKind.BLUETOOTH_HEADPHONES || detected == RouteKind.BLUETOOTH_SPEAKER) {
+            when (preferences.getString(kindKey(device), null)) {
+                RouteKind.BLUETOOTH_SPEAKER.name -> RouteKind.BLUETOOTH_SPEAKER
+                RouteKind.BLUETOOTH_HEADPHONES.name -> RouteKind.BLUETOOTH_HEADPHONES
+                else -> detected
+            }
+        } else detected
         val fallbackName = when (kind) {
             RouteKind.SPEAKER -> "手機喇叭"
             RouteKind.WIRED_HEADPHONES -> "有線耳機"

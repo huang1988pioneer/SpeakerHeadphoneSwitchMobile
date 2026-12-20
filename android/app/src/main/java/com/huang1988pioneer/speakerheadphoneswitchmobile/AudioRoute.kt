@@ -52,35 +52,30 @@ data class RouteSnapshot(
     val defaults: List<DefaultRoute>,
     val isBusy: Boolean,
     val status: RouteStatus,
+    val gatePercent: Int?,
+    val targetPercent: Int,
+    val bluetoothSpeaker: Boolean,
+    val bluetoothHeadphones: Boolean,
 ) {
-    val externalRoutes: List<AudioRoute>
-        get() = routes.filter {
-            it.kind == RouteKind.WIRED_HEADPHONES ||
-                it.kind == RouteKind.BLUETOOTH_SPEAKER ||
-                it.kind == RouteKind.BLUETOOTH_HEADPHONES
-        }
+    val offlineDefaults get() = defaults.filter { it.savedName != null && it.route == null }
 
     val toggleTarget: AudioRoute?
-        get() = when (current?.kind) {
-            RouteKind.SPEAKER -> defaults.preferredExternal(externalRoutes) ?: externalRoutes.firstOrNull()
-            RouteKind.WIRED_HEADPHONES,
-            RouteKind.BLUETOOTH_SPEAKER,
-            RouteKind.BLUETOOTH_HEADPHONES,
-            RouteKind.OTHER -> defaults.firstOrNull { it.slot == DefaultRouteSlot.SPEAKER }
-                ?.route
-                ?.takeIf { candidate -> routes.any { it.id == candidate.id } }
-                ?: routes.firstOrNull { it.kind == RouteKind.SPEAKER }
-            null -> null
+        get() {
+            val speakers = listOf(DefaultRouteSlot.SPEAKER, DefaultRouteSlot.BLUETOOTH_SPEAKER)
+            val headphones = listOf(DefaultRouteSlot.WIRED_HEADPHONES, DefaultRouteSlot.BLUETOOTH_HEADPHONES)
+            val toHeadphones = current?.kind == RouteKind.SPEAKER || current?.kind == RouteKind.BLUETOOTH_SPEAKER
+            val order = if (toHeadphones) {
+                if (bluetoothHeadphones) headphones.reversed() else headphones
+            } else {
+                if (bluetoothSpeaker) speakers.reversed() else speakers
+            }
+            // Keep speaker-to-speaker switching available when no headphones are attached.
+            val candidates = routes.filter { it.isSelectable && it.id != current?.id }
+            for (slot in order + speakers) {
+                val saved = defaults.firstOrNull { it.slot == slot }?.route
+                candidates.firstOrNull { it.id == saved?.id }?.let { return it }
+                candidates.firstOrNull { it.kind == slot.acceptedKind }?.let { return it }
+            }
+            return null
         }
-
-    private fun List<DefaultRoute>.preferredExternal(routes: List<AudioRoute>): AudioRoute? {
-        val preferredSlots = listOf(
-            DefaultRouteSlot.BLUETOOTH_HEADPHONES,
-            DefaultRouteSlot.WIRED_HEADPHONES,
-            DefaultRouteSlot.BLUETOOTH_SPEAKER,
-        )
-        return preferredSlots.asSequence()
-            .mapNotNull { slot -> firstOrNull { it.slot == slot }?.route }
-            .firstOrNull { candidate -> routes.any { it.id == candidate.id } }
-    }
 }

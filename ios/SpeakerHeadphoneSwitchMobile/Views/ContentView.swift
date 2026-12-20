@@ -17,6 +17,11 @@ struct ContentView: View {
                 }
                 currentCard
                 statusCard
+                ForEach(controller.defaults.filter { $0.savedName != nil && $0.route == nil }) { item in
+                    Text("\(item.displayName)，將自動選擇可用裝置。")
+                        .font(.footnote).foregroundStyle(Color.routeWarning)
+                }
+                volumeCard
                 routesSection
                 DisclosureGroup("預設裝置") {
                     defaultsSection.padding(.top, 12)
@@ -111,11 +116,40 @@ struct ContentView: View {
         }
     }
 
+    private var volumeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("本 App 音量 \(controller.gatePercent)% · 目標 \(controller.targetPercent)%")
+                .font(.subheadline.bold()).monospacedDigit()
+            Slider(value: Binding(get: { Double(controller.targetPercent) },
+                                  set: { controller.targetPercent = Int($0) }), in: 0...100, step: 1)
+                .accessibilityLabel("本 App 目標音量")
+            Button("對齊音量至 \(controller.targetPercent)%") { controller.alignVolume() }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.routeSurfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .tint(Color.routeAccent)
+        .padding(16)
+        .background(Color.routeSurface, in: RoundedRectangle(cornerRadius: 16))
+        .disabled(controller.isBusy)
+    }
+
     private var defaultsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("點選裝置旁的星號，快速切換時會優先使用該裝置。")
                 .font(.subheadline)
                 .foregroundStyle(Color.routeTextSecondary)
+            Group {
+                Toggle("喇叭優先使用藍牙", isOn: $controller.bluetoothSpeaker)
+                Toggle("耳機優先使用藍牙", isOn: $controller.bluetoothHeadphones)
+                ForEach(controller.routes.filter { $0.kind == .bluetooth || $0.kind == .bluetoothSpeaker }) { route in
+                    Menu("\(route.name) · \(route.kind.title) ▾") {
+                        Button("自動判斷") { controller.classifyBluetooth(route, as: nil) }
+                        Button("藍牙喇叭") { controller.classifyBluetooth(route, as: .bluetoothSpeaker) }
+                        Button("藍牙耳機") { controller.classifyBluetooth(route, as: .bluetooth) }
+                    }.frame(minHeight: 44)
+                }
+            }
+            .disabled(controller.isBusy)
             ForEach(controller.defaults) { defaultRoute in
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -257,7 +291,7 @@ struct ContentView: View {
 
     private var safetyCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("靜音  →  確認輸出裝置  →  恢復至 33%")
+            Text("靜音  →  確認輸出裝置  →  設為 \(controller.targetPercent)%")
                 .foregroundStyle(Color.routeTextSecondary)
             Text("只調整本 App 音訊，不影響系統音量或其他 App。選擇藍牙裝置時，可使用右上角的系統輸出選擇器。")
                 .foregroundStyle(Color.routeTextMuted)
