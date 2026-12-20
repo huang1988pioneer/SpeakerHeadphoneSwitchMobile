@@ -9,6 +9,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
@@ -16,7 +17,6 @@ import android.os.Looper
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.max
 
 /**
  * Android route implementation.
@@ -46,12 +46,13 @@ class AudioRouteController(private val context: Context) {
     @Volatile
     private var busy = false
     @Volatile private var gatePercent: Int? = null
-    @Volatile private var lastStatus = RouteStatus("就緒", "點選裝置切換輸出，或使用星號指定預設裝置。")
-    private var preferredRouteId: String? = null
+    @Volatile private var lastStatus = RouteStatus.Idle
     private var routeDevices: Map<String, AudioDeviceInfo> = emptyMap()
-    private var routeTrack: AudioTrack? = null
-    private var previousAudioMode: Int? = null
+    @Volatile private var routeTrack: AudioTrack? = null
+    private val routingListener = AudioRouting.OnRoutingChangedListener { refresh() }
     private var communicationRouteActive = false
+    @Volatile private var visible = false
+    private var lastOutput: String? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -89,7 +90,27 @@ class AudioRouteController(private val context: Context) {
                 // Device callbacks remain available on supported Android versions.
             }
         }
-        refresh()
+        resume()
+    }
+
+    fun resume() {
+        if (!started.get()) return
+        visible = true
+        worker.execute {
+            val track = ensureRouteTrack()
+            if (track == null || runCatching { track.play() }.isFailure) {
+                releaseRouteTrack()
+                publish(RouteStatus("無法啟用音訊", "請重新掃描或檢查系統音訊設定。", StatusLevel.ERROR), false)
+            } else refresh()
+        }
+    }
+
+    fun pause() {
+        visible = false
+        worker.execute {
+            runCatching { routeTrack?.pause() }
+            releaseCommunicationRoute()
+        }
     }
 
     fun close() {
@@ -105,15 +126,31 @@ class AudioRouteController(private val context: Context) {
                 // Receiver was not registered (or the activity was recreated).
             }
         }
-        worker.shutdownNow()
-        releaseRouteTrack()
+        visible = false
         listener = null
+        // Release on the route worker, never midway through a write or a verification.
+        worker.execute { releaseRouteTrack() }
+        worker.shutdown()
     }
 
     fun refresh() {
-        if (!started.get()) return
-        val snapshot = buildSnapshot(lastStatus, busy)
-        mainHandler.post { listener?.onSnapshot(snapshot) }
+        if (!started.get() || !visible) return
+        mainHandler.post {
+            if (!visible) return@post
+            val snapshot = buildSnapshot(lastStatus, busy)
+            val output = snapshot.current?.id
+            if (!busy && output != lastOutput && lastStatus.level == StatusLevel.SUCCESS && lastOutput != null) {
+                lastStatus = RouteStatus("輸出已變更", snapshot.current?.name ?: "等待系統回報播放裝置")
+            }
+            lastOutput = output
+            listener?.onSnapshot(snapshot.copy(status = lastStatus))
+        }
+    }
+
+    fun rescan() {
+        if (busy) return
+        if (routeTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) resume()
+        publish(RouteStatus("已重新掃描", "裝置清單已更新。"), false)
     }
 
     fun setTarget(value: Int) {
@@ -144,41 +181,64 @@ class AudioRouteController(private val context: Context) {
         return accepted
     }
 
+    fun preview() {
+        if (busy || !visible) return
+        val snapshot = buildSnapshot(lastStatus, false)
+        val output = snapshot.current ?: return
+        val level = snapshot.targetPercent
+        if (level == 0) return
+        publish(RouteStatus("試聽中", "「${output.name}」 · 目標音量 $level%", StatusLevel.PROGRESS), true)
+        worker.execute {
+            val played = runCatching { playPreview(output, level) }.getOrDefault(false)
+            publish(if (played) RouteStatus("試聽結束", "已保留原本的 App 音量。", StatusLevel.SUCCESS)
+                else RouteStatus("已停止試聽", "未能確認輸出裝置，請重新掃描。", StatusLevel.WARNING), false)
+        }
+    }
+
+    private fun playPreview(output: AudioRoute, level: Int): Boolean {
+        val device = synchronized(lock) { routeDevices[output.id] } ?: return false
+        val samples = PreviewTone.samples()
+        val player = createTrack(samples) ?: return false
+        try {
+            if (!player.setPreferredDevice(device) || !isRoutedTo(output)) return false
+            player.play()
+            val deadline = android.os.SystemClock.elapsedRealtime() + 1800
+            var audible = false
+            while (visible && android.os.SystemClock.elapsedRealtime() < deadline) {
+                val head = player.playbackHeadPosition
+                if (head >= samples.size) return audible
+                if (!isRoutedTo(output)) return false
+                val routed = player.routedDevice
+                if (routed != null && sameDevice(device, routed)) {
+                    if (!audible) {
+                        if (head >= PreviewTone.leadFrames ||
+                            player.setVolume(level / 100f) != AudioTrack.SUCCESS) return false
+                        audible = true
+                    }
+                } else if (audible || head >= PreviewTone.leadFrames) return false
+                Thread.sleep(15)
+            }
+            return false
+        } finally {
+            player.release()
+        }
+    }
+
     fun alignVolume() {
         if (busy) return
         val target = preferences.getInt("target", 50)
-        busy = true
         publish(RouteStatus("正在對齊音量", "本 App 目標音量 $target%", StatusLevel.PROGRESS), true)
         worker.execute {
             val ok = writeGate(ensureRouteTrack(), target)
-            busy = false
             publish(if (ok) RouteStatus("音量已對齊", "本 App 音量已設為 $target%。", StatusLevel.SUCCESS)
                 else RouteStatus("音量設定失敗", "請重新掃描後再試。", StatusLevel.ERROR), false)
         }
     }
 
-    fun toggle() {
-        if (busy) return
-        val snapshot = buildSnapshot(lastStatus, busy)
-        val target = snapshot.toggleTarget
-        if (target == null) {
-            publish(
-                RouteStatus(
-                    "沒有可切換的外接裝置",
-                    "請先插入有線耳機，或連接藍牙喇叭／藍牙耳機，再重新掃描。",
-                    StatusLevel.WARNING,
-                ),
-                busy = false,
-            )
-            return
-        }
-        select(target.id)
-    }
-
     fun select(routeId: String) {
-        if (busy) return
+        if (busy || !started.get() || !visible) return
         val snapshot = buildSnapshot(lastStatus, busy)
-        val target = snapshot.routes.firstOrNull { it.id == routeId && it.isSelectable }
+        val target = snapshot.routes.firstOrNull { it.id == routeId && it.isSelectable && !it.isCurrent }
         if (target == null) {
             publish(
                 RouteStatus("路由已不存在", "裝置可能剛剛中斷，請重新掃描後再試。", StatusLevel.WARNING),
@@ -188,7 +248,6 @@ class AudioRouteController(private val context: Context) {
         }
 
         val original = snapshot.current
-        busy = true
         publish(
             RouteStatus(
                 "步驟 1 / 3",
@@ -200,53 +259,35 @@ class AudioRouteController(private val context: Context) {
 
         worker.execute {
             val track = ensureRouteTrack()
-            val previous = gatePercent ?: 0
-            if (!writeGate(track, 0)) {
-                busy = false
-                publish(RouteStatus("切換已停止", "無法將本 App 音量降至 0%。", StatusLevel.ERROR), false)
-                return@execute
-            }
-            Thread.sleep(40)
-
-            publish(
-                RouteStatus(
-                    "步驟 2 / 3",
-                    "正在切換至「${target.name}」…",
-                    StatusLevel.PROGRESS,
-                ),
-                busy = true,
+            val result = switchOutput(
+                original, target, gatePercent ?: 0, snapshot.targetPercent,
+                writeVolume = { writeGate(track, it) },
+                route = { destination ->
+                    if (destination == target) {
+                        Thread.sleep(40)
+                        publish(RouteStatus("步驟 2 / 3", "切換至「${target.name}」…", StatusLevel.PROGRESS), true)
+                    }
+                    applyRoute(destination) && waitUntilRouted(destination)
+                },
+                confirmed = ::isRoutedTo,
+                beforeGain = {
+                    publish(RouteStatus("步驟 3 / 3", "設定本 App 音量至 ${snapshot.targetPercent}%。",
+                        StatusLevel.PROGRESS), true)
+                },
             )
-
-            val applied = applyRoute(target)
-            val verified = applied && waitUntilRouted(target)
-            if (verified) {
-                publish(RouteStatus("步驟 3 / 3", "正在設定本 App 音量至 ${snapshot.targetPercent}%。",
-                    StatusLevel.PROGRESS), true)
+            val status = when (result) {
+                SwitchResult.COMPLETED -> RouteStatus("切換完成", "本 App 音量 ${snapshot.targetPercent}%", StatusLevel.SUCCESS)
+                SwitchResult.STOPPED -> RouteStatus("已停止切換", "無法將本 App 音量降至 0%。", StatusLevel.ERROR)
+                SwitchResult.RESTORED -> RouteStatus("切換未完成", "已恢復原本輸出與音量。", StatusLevel.ERROR)
+                SwitchResult.UNCONFIRMED -> RouteStatus("切換未完成", "無法確認輸出或音量，請檢查系統設定。", StatusLevel.ERROR)
             }
-            if (!verified || !writeGate(track, snapshot.targetPercent) || !isRoutedTo(target)) {
-                val muted = writeGate(track, 0)
-                val restored = muted && original != null && applyRoute(original) && waitUntilRouted(original)
-                val message = if (restored && writeGate(track, previous)) "已恢復原本輸出與音量。"
-                    else "無法確認復原結果，請檢查音訊設定。"
-                busy = false
-                publish(RouteStatus("切換未完成", "無法套用「${target.name}」或目標音量。$message",
-                    StatusLevel.ERROR), false)
-                return@execute
-            }
-            busy = false
-            publish(
-                RouteStatus(
-                    "切換完成",
-                    "目前已使用「${target.name}」。只影響本 App，不會改變其他 App 的輸出。",
-                    StatusLevel.SUCCESS,
-                ),
-                busy = false,
-            )
+            publish(status, false)
         }
     }
 
     /** Save a device as one of the four app-local default roles. */
     fun setDefault(slot: DefaultRouteSlot, routeId: String) {
+        if (busy) return
         val snapshot = buildSnapshot(lastStatus, busy)
         val route = snapshot.routes.firstOrNull { it.id == routeId }
         if (route == null || route.kind != slot.acceptedKind) {
@@ -268,7 +309,7 @@ class AudioRouteController(private val context: Context) {
         publish(
             RouteStatus(
                 "已設定${slot.title}",
-                "「${route.name}」現在是本 App 的${slot.title}。不會改變其他 App 或手機系統的預設輸出。",
+                route.name,
                 StatusLevel.SUCCESS,
             ),
             busy = busy,
@@ -276,6 +317,7 @@ class AudioRouteController(private val context: Context) {
     }
 
     fun clearDefault(slot: DefaultRouteSlot) {
+        if (busy) return
         preferences.edit()
             .remove(defaultIdKey(slot))
             .remove(defaultNameKey(slot))
@@ -287,60 +329,29 @@ class AudioRouteController(private val context: Context) {
     }
 
     private fun applyRoute(target: AudioRoute): Boolean {
-        val targetDevice = synchronized(lock) { routeDevices[target.id] }
-            ?: findDeviceForRoute(target)
-        var applied = false
-        val track = ensureRouteTrack()
-
-        if (targetDevice != null) {
-            try {
-                applied = track?.setPreferredDevice(targetDevice) == true
-            } catch (_: Exception) {
-                applied = false
+        if (!started.get() || !visible) return false
+        val device = synchronized(lock) { routeDevices[target.id] } ?: return false
+        if (!runCatching { routeTrack?.setPreferredDevice(device) == true }.getOrDefault(false)) {
+            return false
+        }
+        // Communication routing is optional. It never proves where media is playing.
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching {
+                if (communicationRouteActive) {
+                    audioManager.clearCommunicationDevice()
+                    communicationRouteActive = false
+                }
+                if (audioManager.availableCommunicationDevices.any { sameDevice(it, device) }) {
+                    communicationRouteActive = audioManager.setCommunicationDevice(device)
+                }
             }
         }
-
-        if (Build.VERSION.SDK_INT >= 31 && targetDevice != null) {
-            try {
-                if (audioManager.mode == AudioManager.MODE_NORMAL) {
-                    previousAudioMode = AudioManager.MODE_NORMAL
-                    audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                }
-                if (audioManager.setCommunicationDevice(targetDevice)) {
-                    communicationRouteActive = true
-                    applied = true
-                }
-            } catch (_: SecurityException) {
-                // MODIFY_AUDIO_SETTINGS or a device profile may reject this path.
-            } catch (_: IllegalArgumentException) {
-                // A2DP-only devices are not valid communication devices.
-            }
-        }
-
-        if (!applied) {
-            try {
-                @Suppress("DEPRECATION")
-                if (target.kind == RouteKind.SPEAKER) {
-                    audioManager.isSpeakerphoneOn = true
-                } else {
-                    audioManager.isSpeakerphoneOn = false
-                }
-                // On pre-31 devices an external route is selected by the system once
-                // speakerphone is disabled; verification below is still mandatory.
-                applied = target.kind == RouteKind.SPEAKER || targetDevice != null
-            } catch (_: SecurityException) {
-                applied = false
-            }
-        }
-
-        if (applied) {
-            preferredRouteId = target.id
-        }
-        return applied
+        return true
     }
 
     private fun waitUntilRouted(target: AudioRoute): Boolean {
-        repeat(8) {
+        repeat(24) {
+            if (!started.get() || !visible) return false
             if (isRoutedTo(target)) return true
             Thread.sleep(50)
         }
@@ -348,107 +359,61 @@ class AudioRouteController(private val context: Context) {
     }
 
     private fun isRoutedTo(target: AudioRoute): Boolean {
-        val expected = synchronized(lock) { routeDevices[target.id] }
-        val routed = try {
-            routeTrack?.routedDevice
-        } catch (_: Exception) {
-            null
-        }
-        if (routed != null) return expected != null && sameDevice(expected, routed)
-
-        if (Build.VERSION.SDK_INT >= 31 && expected != null) {
-            try {
-                val communication = audioManager.communicationDevice
-                if (communication != null && sameDevice(expected, communication)) return true
-            } catch (_: Exception) {
-                // Fall through to the legacy speaker check.
-            }
-        }
-
-        if (target.kind == RouteKind.SPEAKER) {
-            @Suppress("DEPRECATION")
-            return audioManager.isSpeakerphoneOn ||
-                (routed?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-        }
-        return false
+        if (!visible) return false
+        val expected = synchronized(lock) { routeDevices[target.id] } ?: return false
+        val actual = runCatching { routeTrack?.routedDevice }.getOrNull() ?: return false
+        return sameDevice(expected, actual)
     }
 
+    private fun createTrack(samples: ShortArray): AudioTrack? {
+        val format = AudioFormat.Builder()
+            .setSampleRate(PreviewTone.rate)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .build()
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(samples.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        val ready = runCatching {
+            track.write(samples, 0, samples.size) == samples.size && track.setVolume(0f) == AudioTrack.SUCCESS
+        }.getOrDefault(false)
+        if (!ready) track.release()
+        return track.takeIf { ready }
+    }
+
+    // All track creation, playback and release are serialized by the worker.
     private fun ensureRouteTrack(): AudioTrack? {
-        synchronized(lock) {
-            routeTrack?.let { return it }
-            return try {
-                val sampleRate = 44_100
-                val channelMask = AudioFormat.CHANNEL_OUT_MONO
-                val encoding = AudioFormat.ENCODING_PCM_16BIT
-                val minimum = AudioTrack.getMinBufferSize(sampleRate, channelMask, encoding)
-                val bufferBytes = max(minimum, sampleRate * 2)
-                val format = AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(channelMask)
-                    .setEncoding(encoding)
-                    .build()
-                val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(attributes)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(bufferBytes)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                val silence = ShortArray(sampleRate)
-                if (track.write(silence, 0, silence.size) < 0) {
-                    track.release()
-                    return null
-                }
-                track.setLoopPoints(0, silence.size, -1)
-                if (!writeGate(track, 0)) {
-                    track.release()
-                    return null
-                }
-                track.play()
-                routeTrack = track
-                track
-            } catch (_: Exception) {
-                null
-            }
+        routeTrack?.let { return it }
+        val track = runCatching { createTrack(ShortArray(PreviewTone.rate)) }.getOrNull() ?: return null
+        try {
+            check(track.setLoopPoints(0, PreviewTone.rate, -1) == AudioTrack.SUCCESS)
+            track.addOnRoutingChangedListener(routingListener, mainHandler)
+            gatePercent = 0
+            routeTrack = track
+            return track
+        } catch (_: RuntimeException) {
+            track.release()
+            return null
+        }
+    }
+
+    private fun releaseCommunicationRoute() {
+        if (Build.VERSION.SDK_INT >= 31 && communicationRouteActive) {
+            runCatching { audioManager.clearCommunicationDevice() }
+            communicationRouteActive = false
         }
     }
 
     private fun releaseRouteTrack() {
-        synchronized(lock) {
-            try {
-                routeTrack?.stop()
-            } catch (_: Exception) {
-                // Track may already be stopped by the audio server.
-            }
-            routeTrack?.release()
-            routeTrack = null
-            if (Build.VERSION.SDK_INT >= 31 && communicationRouteActive) {
-                try {
-                    audioManager.clearCommunicationDevice()
-                } catch (_: Exception) {
-                    // The OS clears it when the process exits.
-                }
-                communicationRouteActive = false
-            }
-            previousAudioMode?.let {
-                try {
-                    audioManager.mode = it
-                } catch (_: Exception) {
-                    // Restoring the mode is best effort.
-                }
-            }
-            previousAudioMode = null
-        }
-    }
-
-    private fun findDeviceForRoute(route: AudioRoute): AudioDeviceInfo? {
-        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { device ->
-            routeId(device) == route.id ||
-                (route.kind == RouteKind.SPEAKER && device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-        }
+        routeTrack?.removeOnRoutingChangedListener(routingListener)
+        routeTrack?.release()
+        routeTrack = null
+        gatePercent = null
+        releaseCommunicationRoute()
     }
 
     private fun buildSnapshot(status: RouteStatus, isBusy: Boolean): RouteSnapshot {
@@ -461,22 +426,12 @@ class AudioRouteController(private val context: Context) {
         val deviceMap = LinkedHashMap<String, AudioDeviceInfo>()
         val routeMap = LinkedHashMap<String, AudioRoute>()
         devices.forEach { device ->
+            if (!AudioRouteClassifier.isPlaybackOutput(device.type)) return@forEach
             val route = routeFromDevice(device)
             if (!routeMap.containsKey(route.id)) {
                 routeMap[route.id] = route
                 deviceMap[route.id] = device
             }
-        }
-
-        // The built-in speaker can be absent from getDevices while an audio
-        // focus transition is in progress; keep it visible as a safe target.
-        if (routeMap.none { it.value.kind == RouteKind.SPEAKER }) {
-            routeMap[BUILTIN_SPEAKER_ID] = AudioRoute(
-                id = BUILTIN_SPEAKER_ID,
-                name = "手機喇叭",
-                kind = RouteKind.SPEAKER,
-                deviceType = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
-            )
         }
 
         synchronized(lock) {
@@ -486,11 +441,7 @@ class AudioRouteController(private val context: Context) {
         val defaults = DefaultRouteSlot.entries.map { slot ->
             val savedName = preferences.getString(defaultNameKey(slot), null)
             val savedId = preferences.getString(defaultIdKey(slot), null)
-            val resolved = routeMap.values.firstOrNull { route ->
-                route.kind == slot.acceptedKind &&
-                    (route.id == savedId || (savedName != null && route.name.equals(savedName, ignoreCase = true)))
-            }
-            DefaultRoute(slot = slot, route = resolved, savedName = savedName)
+            slot.resolve(routeMap.values, savedId, savedName)
         }
 
         val routedDevice = try {
@@ -498,27 +449,7 @@ class AudioRouteController(private val context: Context) {
         } catch (_: Exception) {
             null
         }
-        val communicationDevice = if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                audioManager.communicationDevice
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-        val activeDevice = routedDevice ?: communicationDevice
-        var currentId = activeDevice?.let { routeId(it) } ?: preferredRouteId
-        if (currentId == null) {
-            @Suppress("DEPRECATION")
-            if (audioManager.isSpeakerphoneOn) currentId = routeMap.values.firstOrNull {
-                it.kind == RouteKind.SPEAKER
-            }?.id
-        }
-        if (currentId == null && routeMap.size == 1) currentId = routeMap.keys.first()
-
-        val currentBase = routeMap[currentId]
-            ?: routeMap.values.firstOrNull { it.kind == RouteKind.SPEAKER }
+        val currentBase = routedDevice?.let { device -> routeMap[routeId(device)] }
         val current = currentBase?.copy(isCurrent = true)
         val routes = routeMap.values
             .map { route -> route.copy(isCurrent = route.id == current?.id) }
@@ -539,13 +470,15 @@ class AudioRouteController(private val context: Context) {
         )
     }
 
-    private fun kindKey(device: AudioDeviceInfo): String {
-        val address = if (Build.VERSION.SDK_INT >= 28) {
-            runCatching { device.address }.getOrNull()
-        } else null
-        return "kind." + (address?.takeIf { it.isNotBlank() }
-            ?: safeProductName(device).trim().ifBlank { routeId(device) })
+    private fun bluetoothAddress(device: AudioDeviceInfo): String? {
+        if (Build.VERSION.SDK_INT < 28) return null
+        return runCatching { device.address }.getOrNull()?.takeUnless {
+            it.isBlank() || it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00"
+        }
     }
+
+    private fun kindKey(device: AudioDeviceInfo): String =
+        "kind." + (bluetoothAddress(device) ?: safeProductName(device).trim().ifBlank { routeId(device) })
 
     private fun routeFromDevice(device: AudioDeviceInfo): AudioRoute {
         val detected = AudioRouteClassifier.classify(device.type, safeProductName(device))
@@ -581,11 +514,14 @@ class AudioRouteController(private val context: Context) {
     }
 
     private fun routeId(device: AudioDeviceInfo): String {
-        return if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-            BUILTIN_SPEAKER_ID
-        } else {
-            "device:${device.id}:${device.type}"
+        when (device.type) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> return BUILTIN_SPEAKER_ID
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER ->
+                bluetoothAddress(device)?.let { return "bt:$it:${device.type}" }
+            else -> Unit
         }
+        return "device:${device.id}:${device.type}"
     }
 
     private fun sameDevice(first: AudioDeviceInfo, second: AudioDeviceInfo): Boolean {
@@ -594,8 +530,14 @@ class AudioRouteController(private val context: Context) {
 
     private fun publish(status: RouteStatus, busy: Boolean) {
         lastStatus = status
+        this.busy = busy
         val snapshot = buildSnapshot(status, busy)
-        mainHandler.post { listener?.onSnapshot(snapshot) }
+        mainHandler.post {
+            if (visible && (busy || lastStatus == status)) {
+                lastOutput = snapshot.current?.id
+                listener?.onSnapshot(snapshot)
+            }
+        }
     }
 
     companion object {

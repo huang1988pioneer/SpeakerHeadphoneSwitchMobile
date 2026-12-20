@@ -9,8 +9,8 @@ final class AudioRouteController: ObservableObject {
     @Published private(set) var currentRoute: AudioRouteOption?
     @Published private(set) var isBusy = false
     @Published private(set) var status = RouteStatus(
-        title: "就緒",
-        detail: "點選裝置切換輸出，或使用星號指定預設裝置。",
+        title: "",
+        detail: "",
         level: .info
     )
     @Published private(set) var gatePercent = 0
@@ -32,6 +32,9 @@ final class AudioRouteController: ObservableObject {
     private let preferences = UserDefaults.standard
     private var notificationTokens: [NSObjectProtocol] = []
     private var setupDone = false
+    private var previewPlayer: AVAudioPlayerNode?
+    private var previewEngine: AVAudioEngine?
+    private var previewOutput: String?
 
     init() {
         gatePercent = Int((gate.volume * 100).rounded())
@@ -65,6 +68,7 @@ final class AudioRouteController: ObservableObject {
     }
 
     func refresh() {
+        let previousID = currentRoute?.id
         let currentPorts = session.currentRoute.outputs
         let currentUIDs = Set(currentPorts.map(\.uid))
         var descriptions: [AVAudioSessionPortDescription] = currentPorts
@@ -114,10 +118,24 @@ final class AudioRouteController: ObservableObject {
                 isCurrent: true
             )
         }
+        if let previewOutput, previewOutput != currentRoute?.id {
+            endPreview(completed: false)
+        } else if !isBusy && status.level == .success && previousID != currentRoute?.id {
+            updateStatus(title: "輸出已變更", detail: currentRoute?.name ?? "等待確認輸出", level: .info)
+        }
         rebuildDefaults()
     }
 
+    func rescan() {
+        guard !isBusy else { return }
+        if !setupDone { configureSession() }
+        guard setupDone else { return }
+        refresh()
+        updateStatus(title: "已重新掃描", detail: "裝置清單已更新。", level: .info)
+    }
+
     func toggle() {
+        guard !isBusy else { return }
         guard let target = targetRoute else {
             status = RouteStatus(
                 title: "沒有可切換的外接裝置",
@@ -130,7 +148,7 @@ final class AudioRouteController: ObservableObject {
     }
 
     func select(_ target: AudioRouteOption) {
-        guard !isBusy else { return }
+        guard !isBusy, setupDone, routes.contains(where: { $0.id == target.id && !$0.isCurrent }) else { return }
         isBusy = true
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -184,6 +202,7 @@ final class AudioRouteController: ObservableObject {
     }
 
     var targetRoute: AudioRouteOption? {
+        guard currentRoute != nil, setupDone else { return nil }
         let speakers: [DefaultRouteSlot] = bluetoothSpeaker ? [.bluetoothSpeaker, .speaker] : [.speaker, .bluetoothSpeaker]
         let headphones: [DefaultRouteSlot] = bluetoothHeadphones ? [.bluetooth, .wired] : [.wired, .bluetooth]
         let toHeadphones = currentRoute?.kind == .speaker || currentRoute?.kind == .bluetoothSpeaker
@@ -204,11 +223,73 @@ final class AudioRouteController: ObservableObject {
     }
 
     func alignVolume() {
-        guard !isBusy else { return }
+        guard !isBusy, setupDone else { return }
         if writeGate(targetPercent) {
             updateStatus(title: "音量已對齊", detail: "本 App 音量已設為 \(gatePercent)%。", level: .success)
         } else {
             updateStatus(title: "音量設定失敗", detail: "無法確認本 App 音量。", level: .error)
+        }
+    }
+
+    /// Use a separate mixer so auditioning the target never overwrites the app gain.
+    func preview() {
+        guard !isBusy, setupDone, let output = currentRoute, targetPercent > 0 else { return }
+        let rate = 44_100
+        let length = rate / 5
+        let frames = AVAudioFrameCount(2 * length + rate / 20)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+              let samples = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = frames
+        samples.update(repeating: 0, count: Int(frames))
+        for (index, frequency) in [440.0, 660.0].enumerated() {
+            let offset = index * (length + rate / 20)
+            for frame in 0..<length {
+                let envelope = sin(.pi * Double(frame) / Double(length - 1))
+                let phase = 2 * Double.pi * frequency * Double(frame) / Double(rate)
+                samples[offset + frame] = Float(0.11 * envelope * envelope * sin(phase))
+            }
+        }
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        player.volume = Float(targetPercent) / 100
+        isBusy = true
+        previewEngine = engine
+        previewPlayer = player
+        previewOutput = output.id
+        updateStatus(title: "試聽中", detail: "「\(output.name)」 · 目標音量 \(targetPercent)%", level: .progress)
+        do {
+            try engine.start()
+            guard session.currentRoute.outputs.contains(where: { $0.uid == output.id }) else {
+                endPreview(completed: false)
+                return
+            }
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak player] _ in
+                Task { @MainActor in
+                    guard let self, let player, self.previewPlayer === player else { return }
+                    self.endPreview(completed: true)
+                }
+            }
+            player.play()
+        } catch {
+            endPreview(completed: false)
+        }
+    }
+
+    func endPreview(completed: Bool) {
+        guard let player = previewPlayer else { return }
+        previewPlayer = nil
+        previewOutput = nil
+        player.stop()
+        previewEngine?.stop()
+        previewEngine = nil
+        isBusy = false
+        if completed {
+            updateStatus(title: "試聽結束", detail: "已保留原本的 App 音量。", level: .success)
+        } else {
+            updateStatus(title: "已停止試聽", detail: "請確認目前的輸出裝置。", level: .warning)
         }
     }
 
@@ -262,7 +343,7 @@ final class AudioRouteController: ObservableObject {
         }
         updateStatus(
             title: "切換完成",
-            detail: "目前已使用「\(currentRoute?.name ?? target.name)」。只影響本 App，不會改變其他 App 的輸出。",
+            detail: "本 App 音量 \(gatePercent)%",
             level: .success
         )
     }
@@ -319,14 +400,20 @@ final class AudioRouteController: ObservableObject {
             object: session,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.configureSession() }
+            Task { @MainActor in
+                self?.endPreview(completed: false)
+                self?.configureSession()
+            }
         })
         notificationTokens.append(center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: session,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.configureSession() }
+            Task { @MainActor in
+                self?.endPreview(completed: false)
+                self?.configureSession()
+            }
         })
     }
 
@@ -338,12 +425,14 @@ final class AudioRouteController: ObservableObject {
         defaults = DefaultRouteSlot.allCases.map { slot in
             let savedName = preferences.string(forKey: nameKey(slot))
             let savedID = preferences.string(forKey: idKey(slot))
-            let route = savedID == nil && savedName == nil ? nil : routes.first(where: { candidate in
-                guard candidate.kind == slot.acceptedKind else { return false }
-                if slot == .speaker || candidate.id == savedID { return true }
-                guard let savedName else { return false }
-                return candidate.name.caseInsensitiveCompare(savedName) == .orderedSame
-            })
+            let candidates = routes.filter { $0.kind == slot.acceptedKind }
+            let named = candidates.filter { $0.name.caseInsensitiveCompare(savedName ?? "") == .orderedSame }
+            var route = candidates.first { $0.id == savedID }
+            if route == nil && slot == .speaker && savedID != nil {
+                route = candidates.first
+            } else if route == nil && named.count == 1 && savedID == nil {
+                route = named.first
+            }
             return DefaultRoute(slot: slot, route: route, savedName: savedName)
         }
     }

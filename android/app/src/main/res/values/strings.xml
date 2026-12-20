@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">喇叭／耳機切換器</string>
+    <string name="target_gain">目標 %1$d%%</string>
+    <string name="align_gain">對齊音量至 %1$d%%</string>
+    <string name="switch_sequence">靜音  →  確認輸出裝置  →  設為 %1$d%%</string>
+    <string name="switch_to">切換至 %1$s</string>
+    <string name="offline_defaults">%1$s 未連線，將自動選擇可用裝置。</string>
+    <string name="success_status">✓  %1$s  ·  %2$s</string>
 </resources>

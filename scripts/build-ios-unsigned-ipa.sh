@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 IOS_DIR="$ROOT_DIR/ios"
-VERSION="${MARKETING_VERSION:-1.0.0}"
+VERSION="${MARKETING_VERSION:-1.3.0}"
 CONFIGURATION="${CONFIGURATION:-Release}"
 OUTPUT_PATH="${1:-$ROOT_DIR/dist/SpeakerHeadphoneSwitchMobile-v${VERSION}-ios-unsigned.ipa}"
 DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$IOS_DIR/build/DerivedData}"

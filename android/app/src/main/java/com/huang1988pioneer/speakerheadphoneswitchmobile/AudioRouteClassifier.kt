@@ -8,11 +8,18 @@ import java.util.Locale
  * the name fallback covers OEMs that report a generic USB/BLE type.
  */
 object AudioRouteClassifier {
+    fun isPlaybackOutput(type: Int): Boolean = when (type) {
+        AudioDeviceInfo.TYPE_TELEPHONY, AudioDeviceInfo.TYPE_REMOTE_SUBMIX,
+        AudioDeviceInfo.TYPE_BUS -> false
+        else -> true
+    }
+
     fun classify(deviceType: Int, productName: CharSequence?): RouteKind {
         return when {
             deviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> RouteKind.SPEAKER
             deviceType == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                 deviceType == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                deviceType == AudioDeviceInfo.TYPE_USB_DEVICE ||
                 deviceType == AudioDeviceInfo.TYPE_USB_HEADSET -> RouteKind.WIRED_HEADPHONES
             deviceType == AudioDeviceInfo.TYPE_BLE_SPEAKER -> RouteKind.BLUETOOTH_SPEAKER
             deviceType == AudioDeviceInfo.TYPE_BLE_HEADSET -> RouteKind.BLUETOOTH_HEADPHONES

@@ -34,7 +34,7 @@ enum MobileRouteKind: String, CaseIterable, Identifiable {
         case .speaker: return "speaker.wave.3.fill"
         case .wired: return "headphones"
         case .bluetoothSpeaker: return "hifispeaker.2.fill"
-        case .bluetooth: return "dot.radiowaves.left.and.right"
+        case .bluetooth: return "headphones"
         case .other: return "hifispeaker.fill"
         }
     }

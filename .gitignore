@@ -13,3 +13,5 @@ dist/
 *.ipa
 *.apk
 *.aab
+
+android/.kotlin/

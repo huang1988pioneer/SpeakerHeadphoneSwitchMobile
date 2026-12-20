@@ -14,7 +14,17 @@ enum class DefaultRouteSlot(val title: String, val acceptedKind: RouteKind) {
     SPEAKER("預設喇叭", RouteKind.SPEAKER),
     WIRED_HEADPHONES("預設耳機", RouteKind.WIRED_HEADPHONES),
     BLUETOOTH_SPEAKER("預設藍牙喇叭", RouteKind.BLUETOOTH_SPEAKER),
-    BLUETOOTH_HEADPHONES("預設藍牙耳機", RouteKind.BLUETOOTH_HEADPHONES),
+    BLUETOOTH_HEADPHONES("預設藍牙耳機", RouteKind.BLUETOOTH_HEADPHONES);
+
+    fun resolve(routes: Collection<AudioRoute>, savedId: String?, savedName: String?): DefaultRoute {
+        val candidates = routes.filter { it.kind == acceptedKind && it.isSelectable }
+        val match = candidates.firstOrNull { it.id == savedId }
+            ?: if (savedId?.startsWith("bt:") == true) null else {
+                // v1.2 and devices without a Bluetooth address use transient port IDs.
+                candidates.singleOrNull { it.name.equals(savedName, ignoreCase = true) }
+            }
+        return DefaultRoute(this, match, savedName)
+    }
 }
 
 data class DefaultRoute(
@@ -44,7 +54,11 @@ data class RouteStatus(
     val title: String,
     val detail: String,
     val level: StatusLevel = StatusLevel.INFO,
-)
+) {
+    companion object {
+        val Idle = RouteStatus("", "")
+    }
+}
 
 data class RouteSnapshot(
     val current: AudioRoute?,
@@ -61,17 +75,16 @@ data class RouteSnapshot(
 
     val toggleTarget: AudioRoute?
         get() {
+            val active = current ?: return null
             val speakers = listOf(DefaultRouteSlot.SPEAKER, DefaultRouteSlot.BLUETOOTH_SPEAKER)
+                .let { if (bluetoothSpeaker) it.reversed() else it }
             val headphones = listOf(DefaultRouteSlot.WIRED_HEADPHONES, DefaultRouteSlot.BLUETOOTH_HEADPHONES)
-            val toHeadphones = current?.kind == RouteKind.SPEAKER || current?.kind == RouteKind.BLUETOOTH_SPEAKER
-            val order = if (toHeadphones) {
-                if (bluetoothHeadphones) headphones.reversed() else headphones
-            } else {
-                if (bluetoothSpeaker) speakers.reversed() else speakers
-            }
-            // Keep speaker-to-speaker switching available when no headphones are attached.
-            val candidates = routes.filter { it.isSelectable && it.id != current?.id }
-            for (slot in order + speakers) {
+                .let { if (bluetoothHeadphones) it.reversed() else it }
+            // Fall back to another speaker if there are no headphones.
+            val order = if (active.kind == RouteKind.SPEAKER || active.kind == RouteKind.BLUETOOTH_SPEAKER)
+                headphones + speakers else speakers
+            val candidates = routes.filter { it.isSelectable && it.id != active.id }
+            for (slot in order) {
                 val saved = defaults.firstOrNull { it.slot == slot }?.route
                 candidates.firstOrNull { it.id == saved?.id }?.let { return it }
                 candidates.firstOrNull { it.kind == slot.acceptedKind }?.let { return it }

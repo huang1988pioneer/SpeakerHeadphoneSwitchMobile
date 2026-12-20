@@ -2,11 +2,13 @@ import AVKit
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var controller = AudioRouteController()
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("音訊輸出").font(.title.bold())
                     Spacer()
@@ -16,7 +18,7 @@ struct ContentView: View {
                         .accessibilityLabel("開啟 iOS 音訊輸出選擇器")
                 }
                 currentCard
-                statusCard
+                if !controller.status.title.isEmpty { statusCard }
                 ForEach(controller.defaults.filter { $0.savedName != nil && $0.route == nil }) { item in
                     Text("\(item.displayName)，將自動選擇可用裝置。")
                         .font(.footnote).foregroundStyle(Color.routeWarning)
@@ -38,11 +40,14 @@ struct ContentView: View {
         .background(Color.routeBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .onAppear { controller.refresh() }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { controller.endPreview(completed: false) }
+        }
     }
 
     private var currentCard: some View {
         VStack(spacing: 10) {
-            Text("本 App 目前輸出")
+            Text(controller.currentRoute.map { "本 App 輸出 · \($0.kind.title)" } ?? "本 App 輸出")
                 .font(.subheadline)
                 .foregroundStyle(Color.routeTextSecondary)
             HStack(spacing: 14) {
@@ -89,7 +94,7 @@ struct ContentView: View {
                     .foregroundStyle(Color.routeTextPrimary)
                 Spacer()
                 Button {
-                    controller.refresh()
+                    controller.rescan()
                 } label: {
                     Label("重新掃描", systemImage: "arrow.clockwise")
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
@@ -117,15 +122,39 @@ struct ContentView: View {
     }
 
     private var volumeCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("本 App 音量 \(controller.gatePercent)% · 目標 \(controller.targetPercent)%")
-                .font(.subheadline.bold()).monospacedDigit()
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(spacing: 10) {
+            HStack {
+                Text("本 App 音量 \(controller.gatePercent)%")
+                    .foregroundStyle(Color.routeTextSecondary)
+                Spacer()
+                Text("目標 \(controller.targetPercent)%")
+                    .foregroundStyle(Color.routeAccent).bold()
+            }
+            .font(.subheadline).monospacedDigit()
             Slider(value: Binding(get: { Double(controller.targetPercent) },
-                                  set: { controller.targetPercent = Int($0) }), in: 0...100, step: 1)
+                                  set: { controller.targetPercent = Int($0.rounded()) }), in: 0...100, step: 1)
                 .accessibilityLabel("本 App 目標音量")
-            Button("對齊音量至 \(controller.targetPercent)%") { controller.alignVolume() }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Color.routeSurfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityValue("\(controller.targetPercent)%")
+            layout {
+                Button {
+                    controller.preview()
+                } label: {
+                    Label("試聽", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.routeSurfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(controller.currentRoute == nil || controller.targetPercent == 0)
+                Button {
+                    controller.alignVolume()
+                } label: {
+                    Text("對齊音量至 \(controller.targetPercent)%")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.routeSurfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .font(.subheadline.bold())
         }
         .tint(Color.routeAccent)
         .padding(16)
@@ -159,7 +188,7 @@ struct ContentView: View {
                         Text(defaultRoute.displayName)
                             .font(.system(size: 12, design: .rounded))
                             .foregroundStyle(defaultRoute.route == nil ? Color.routeTextMuted : Color.routeTextSecondary)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                     if defaultRoute.route != nil || defaultRoute.savedName != nil {
@@ -169,7 +198,7 @@ struct ContentView: View {
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.routeTextSecondary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .frame(minHeight: 44)
                         .background(Color.routeSurfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.routeLine, lineWidth: 1))
                         .disabled(controller.isBusy)
@@ -284,9 +313,9 @@ struct ContentView: View {
     }
 
     private var primaryTitle: String {
-        if controller.isBusy { return "切換中…" }
-        if let target = controller.targetRoute { return "切換至\(target.kind.title)" }
-        return "等待外接裝置連接"
+        if controller.isBusy { return controller.status.title }
+        if let target = controller.targetRoute { return "切換至 \(target.kind == .speaker ? target.kind.title : target.name)" }
+        return "請使用右上角選擇輸出"
     }
 
     private var safetyCard: some View {
