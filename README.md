@@ -2,9 +2,9 @@
 
 一鍵切換本 App 的音訊輸出，支援手機喇叭、有線耳機、藍牙喇叭與藍牙耳機。切換前可以先在目前裝置試聽目標音量。
 
-[下載 Android v1.3.0 測試版 APK](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/download/v1.3.0/SpeakerHeadphoneSwitchMobile-v1.3.0-android-debug-signed.apk) · [版本紀錄與 SHA-256](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/tag/v1.3.0)
+[下載 Android v1.3.1 測試版 APK](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/download/v1.3.1/SpeakerHeadphoneSwitchMobile-v1.3.1-android-debug-signed.apk) · [版本紀錄與 SHA-256](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/tag/v1.3.1)
 
-- **Android 8.0 以上**可安裝測試版。v1.2.0 可直接更新，保留星號和目標音量。v1.0.0 的簽章不同，需先記下偏好再解除安裝，舊版資料會一併清除。
+- **Android 8.0 以上**可安裝測試版。v1.3.1 使用 CI 臨時 Debug 簽章。若與舊版簽章不同，請先記下偏好設定再解除安裝舊版，解除安裝會清除本機資料。
 - **iOS 16.0 以上**提供 SwiftUI 原始碼，需自行使用 Xcode 建置。
 - **只控制本 App**。若要切換 Spotify、YouTube 等其他 App 的輸出，請使用系統輸出選擇器。
 
