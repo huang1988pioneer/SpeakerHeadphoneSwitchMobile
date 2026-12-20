@@ -19,7 +19,8 @@ enum class DefaultRouteSlot(val title: String, val acceptedKind: RouteKind) {
     fun resolve(routes: Collection<AudioRoute>, savedId: String?, savedName: String?): DefaultRoute {
         val candidates = routes.filter { it.kind == acceptedKind && it.isSelectable }
         val match = candidates.firstOrNull { it.id == savedId }
-            ?: if (savedId?.startsWith("bt:") == true) null else {
+            // A generic label shown when metadata is unavailable cannot identify a device.
+            ?: if (savedId?.startsWith("bt:") == true || savedName == acceptedKind.displayName) null else {
                 // v1.2 and devices without a Bluetooth address use transient port IDs.
                 candidates.singleOrNull { it.name.equals(savedName, ignoreCase = true) }
             }

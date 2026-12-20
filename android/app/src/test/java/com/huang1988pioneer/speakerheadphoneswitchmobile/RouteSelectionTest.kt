@@ -56,4 +56,17 @@ class RouteSelectionTest {
     @Test fun disconnectedOrDisabledDeviceIsNeverOffered() {
         assertNull(snapshot(phone, phone, buds.copy(isSelectable = false)).toggleTarget)
     }
+
+    @Test fun phoneAloneLeavesSavedHeadphonesOffline() {
+        val saved = slot.resolve(listOf(phone), buds.id, buds.name)
+        val state = snapshot(phone, phone).copy(defaults = listOf(saved), bluetoothHeadphones = true)
+        assertNull(state.toggleTarget)
+        assertEquals(listOf(saved), state.offlineDefaults)
+    }
+
+    @Test fun missingBluetoothMetadataCannotIdentifyAnotherPortByItsFallbackLabel() {
+        val unnamed = buds.copy(id = "device:22:8", name = slot.acceptedKind.displayName)
+        assertEquals(unnamed, slot.resolve(listOf(unnamed), unnamed.id, unnamed.name).route)
+        assertNull(slot.resolve(listOf(unnamed), "device:11:8", unnamed.name).route)
+    }
 }
