@@ -1,0 +1,35 @@
+name: Android release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build, test and lint
+        working-directory: android
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug
+      - name: Verify reports and package APK
+        run: python3 scripts/package-android-release.py "$GITHUB_REF_NAME"
+      - name: Publish Android test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "SpeakerHeadphoneSwitchMobile $GITHUB_REF_NAME" \
+            --notes "Android 測試版。CI 使用臨時 Debug 簽章，與舊版簽章不同時無法直接覆蓋安裝。" \
+            dist/*-android-debug-signed.apk dist/SHA256SUMS.txt

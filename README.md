@@ -53,6 +53,12 @@ cd android
 執行 `./gradlew assembleRelease` 可驗證發行組態。未設定簽章時，產物會是
 `android/app/build/outputs/apk/release/app-release-unsigned.apk`。
 
+### 自動發布 Android 測試版
+
+更新 Android 的 `versionName` 與 `versionCode` 後，推送對應的新標籤（例如 `v1.3.1`）。GitHub Actions 會執行單元測試、Lint 和 Debug 建置。若 APK 版本與標籤不符或 Lint 回報錯誤，發布會中止。通過後，GitHub Release 會附上 APK 與 `SHA256SUMS.txt`。
+
+一般分支推送不會發版。每次建置使用臨時 Debug 簽章，簽章不同的版本無法直接覆蓋安裝。
+
 ## iOS 建置
 
 請先安裝 Xcode 與 `xcodegen`。
