@@ -16,6 +16,20 @@
 | Android | Kotlin + Android SDK（無第三方 UI 依賴） | Android 8.0（API 26）以上 |
 | iOS | Swift + SwiftUI + AVAudioSession | iOS 16.0 以上 |
 
+## Android 介面預覽
+
+[下載 Android 測試版 APK](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/latest) · 適用於 Android 8.0 以上
+
+> 從 v1.0.0 升級至 v1.1.0 時，因測試版簽章不同，需先解除安裝舊版。解除安裝會清除本 App 的預設裝置偏好。
+
+| 藍牙耳機已連線，仍使用手機喇叭 | 切換完成，使用藍牙耳機 |
+| :---: | :---: |
+| <img src="docs/screenshots/connected.png" width="300" alt="Pixel 8 喇叭使用中，可切換至藍牙耳機"> | <img src="docs/screenshots/active.png" width="300" alt="AirPods Pro 使用中，可切換回喇叭"> |
+
+點選金色按鈕即可切換輸出。點選裝置旁的星號可指定預設裝置，展開「預設裝置」即可查看或清除偏好。
+
+截圖取自 Android 模擬器，使用模擬的 Pixel 8 與 AirPods Pro 連線狀態。安裝版會顯示手機實際偵測到的裝置。
+
 ## 重要的手機平台限制
 
 手機不允許一般 App 像 Windows `IPolicyConfig` 一樣改變「整支手機／其他 App」的全域預設輸出。這個版本切換的是**本 App 的音訊 session/track**：

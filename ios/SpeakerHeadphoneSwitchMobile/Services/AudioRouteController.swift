@@ -209,7 +209,7 @@ final class AudioRouteController: ObservableObject {
             isBusy = false
             updateStatus(
                 title: "切換未完成",
-                detail: "iOS 未確認「\(target.name)」成為本 App 輸出。請使用下方路由選擇器確認耳機連線。",
+                detail: "iOS 未確認「\(target.name)」成為本 App 輸出。請使用右上角的系統輸出選擇器確認耳機連線。",
                 level: .error
             )
             refresh()

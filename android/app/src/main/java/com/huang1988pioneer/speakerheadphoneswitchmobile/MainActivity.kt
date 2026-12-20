@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -29,7 +31,7 @@ import android.widget.TextView
 class MainActivity : Activity(), AudioRouteController.Listener {
     private lateinit var controller: AudioRouteController
     private lateinit var currentName: TextView
-    private lateinit var currentDetail: TextView
+    private lateinit var currentIcon: android.widget.ImageView
     private lateinit var toggleButton: Button
     private lateinit var statusTitle: TextView
     private lateinit var statusDetail: TextView
@@ -71,6 +73,15 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(colors.background)
+            if (Build.VERSION.SDK_INT >= 35) {
+                setOnApplyWindowInsetsListener { view, insets ->
+                    val types = android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout()
+                    val bars = insets.getInsets(types)
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    insets
+                }
+            }
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -82,41 +93,39 @@ class MainActivity : Activity(), AudioRouteController.Listener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val headerCopy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        headerCopy.addView(label("音訊路由", 27f, colors.textPrimary, Typeface.BOLD))
-        headerCopy.addView(
-            label(
-                "先靜音、切換，再恢復本 App 音訊",
-                14f,
-                colors.textSecondary,
-                Typeface.NORMAL,
-            ).also { it.setPadding(0, dp(4), 0, 0) },
-        )
-        header.addView(headerCopy, LinearLayout.LayoutParams(0, -2, 1f))
-        val badge = label("MOBILE", 11f, colors.accentStrong, Typeface.BOLD).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = 0.12f
-            background = rounded(colors.accentSoft, colors.accent, 1)
-            setPadding(dp(11), dp(7), dp(11), dp(7))
-        }
-        header.addView(badge, LinearLayout.LayoutParams(-2, -2))
+        header.addView(label("音訊輸出", 27f, colors.textPrimary, Typeface.BOLD),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(secondaryButton("系統音訊設定") { openSystemAudioSettings() })
         content.addView(header)
-
         content.addView(spacer(18))
-        val currentCard = card()
-        val currentCaption = label("目前路由（本 App）", 12f, colors.textMuted, Typeface.BOLD)
-        currentCard.addView(currentCaption)
+
+        val currentCard = card().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(colors.accentSoft, colors.surface)).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), UiColors.line)
+            }
+        }
+        currentCard.addView(label("本 App 目前輸出", 13f, colors.textSecondary, Typeface.NORMAL))
+        currentCard.addView(spacer(10))
+        val display = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        display.addView(waveform(), LinearLayout.LayoutParams(0, dp(60), 1f))
+        currentIcon = android.widget.ImageView(this).apply {
+            setColorFilter(colors.accentStrong)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = rounded(0x20FFCA64, 0x70FFCA64, 1).apply { shape = GradientDrawable.OVAL }
+        }
+        display.addView(currentIcon, LinearLayout.LayoutParams(dp(72), dp(72)))
+        display.addView(waveform().apply { scaleX = -1f }, LinearLayout.LayoutParams(0, dp(60), 1f))
+        currentCard.addView(display, LinearLayout.LayoutParams(-1, -2))
         currentName = label("讀取中…", 23f, colors.textPrimary, Typeface.BOLD).apply {
-            setPadding(0, dp(8), 0, 0)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(16))
         }
         currentCard.addView(currentName)
-        currentDetail = label("正在讀取手機音訊輸出裝置", 13f, colors.textSecondary, Typeface.NORMAL).apply {
-            setPadding(0, dp(5), 0, 0)
-        }
-        currentCard.addView(currentDetail)
         content.addView(currentCard)
 
-        content.addView(spacer(14))
         toggleButton = Button(this).apply {
             setAllCaps(false)
             text = "掃描中…"
@@ -129,7 +138,7 @@ class MainActivity : Activity(), AudioRouteController.Listener {
             stateListAnimator = null
             setOnClickListener { controller.toggle() }
         }
-        content.addView(toggleButton, LinearLayout.LayoutParams(-1, dp(54)))
+        currentCard.addView(toggleButton, LinearLayout.LayoutParams(-1, -2))
 
         content.addView(spacer(14))
         val statusCard = card()
@@ -139,10 +148,6 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         }
         statusTitle = label("準備中", 15f, colors.info, Typeface.BOLD)
         statusHeading.addView(statusTitle, LinearLayout.LayoutParams(0, -2, 1f))
-        val live = label("LIVE", 10f, colors.textMuted, Typeface.BOLD).apply {
-            letterSpacing = 0.1f
-        }
-        statusHeading.addView(live)
         statusCard.addView(statusHeading)
         statusDetail = label("正在讀取手機音訊輸出裝置…", 13f, colors.textSecondary, Typeface.NORMAL).apply {
             setPadding(0, dp(7), 0, 0)
@@ -150,80 +155,53 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         statusCard.addView(statusDetail)
         content.addView(statusCard)
 
-        content.addView(spacer(22))
-        content.addView(label("預設裝置（本 App）", 17f, colors.textPrimary, Typeface.BOLD))
-        content.addView(
-            label(
-                "可把已連線的裝置指定給四個角色；下次快速切換會優先使用這些偏好。",
-                13f,
-                colors.textSecondary,
-                Typeface.NORMAL,
-            ).also { it.setPadding(0, dp(5), 0, dp(10)) },
-        )
-        defaultsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        content.addView(defaultsContainer)
-
-        content.addView(spacer(22))
-        content.addView(label("可用輸出", 17f, colors.textPrimary, Typeface.BOLD))
-        content.addView(
-            label("點選裝置即可套用；外接裝置需保持連線。", 13f, colors.textSecondary, Typeface.NORMAL)
-                .also { it.setPadding(0, dp(5), 0, dp(10)) },
-        )
-        routesContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        content.addView(spacer(18))
+        val devices = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        devices.addView(label("可用輸出", 17f, colors.textPrimary, Typeface.BOLD),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        refreshButton = secondaryButton("重新掃描") { controller.refresh() }
+        devices.addView(refreshButton)
+        content.addView(devices)
+        content.addView(spacer(10))
+        routesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(routesContainer)
 
-        content.addView(spacer(16))
-        refreshButton = secondaryButton("重新掃描裝置") {
-            controller.refresh()
+        content.addView(spacer(18))
+        val preferences = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
         }
-        content.addView(refreshButton, LinearLayout.LayoutParams(-1, dp(46)))
-
-        content.addView(spacer(10))
-        val systemButton = secondaryButton("開啟系統音訊設定") {
-            openSystemAudioSettings()
+        val disclosure = Button(this).apply {
+            text = "預設裝置  ﹀"
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(colors.textPrimary)
+            background = rounded(colors.surface, colors.line, 1)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setOnClickListener {
+                val expand = preferences.visibility == View.GONE
+                preferences.visibility = if (expand) View.VISIBLE else View.GONE
+                text = if (expand) "預設裝置  ︿" else "預設裝置  ﹀"
+            }
         }
-        content.addView(systemButton, LinearLayout.LayoutParams(-1, dp(46)))
-
-        content.addView(spacer(26))
-        content.addView(label("安全切換流程", 17f, colors.textPrimary, Typeface.BOLD))
-        content.addView(spacer(9))
-        addStep(content, "01", "音訊閘門降到 0%", "只降低本 App 的播放閘門，不改手機主音量。")
-        addStep(content, "02", "套用目標路由", "等待 AudioTrack／通訊路由回報實際裝置。")
-        addStep(content, "03", "恢復到 33%", "讀回成功後才顯示完成；失敗會嘗試復原。")
-
-        content.addView(spacer(16))
-        val note = card(colors.surfaceMuted, colors.line)
-        note.addView(label("平台限制", 14f, colors.warning, Typeface.BOLD))
-        note.addView(
-            label(
-                "Android 不允許一般 App 強制搬移 Spotify、YouTube 等其他 App 的輸出。這個工具只控制自己的音訊 session；若要切換整支手機，請使用系統輸出切換器。",
-                13f,
-                colors.textSecondary,
-                Typeface.NORMAL,
-            ).also { it.setPadding(0, dp(7), 0, 0) },
-        )
-        content.addView(note)
-
+        content.addView(disclosure)
+        preferences.addView(label("點選裝置旁的星號，快速切換時會優先使用該裝置。",
+            13f, colors.textSecondary, Typeface.NORMAL).apply { setPadding(0, dp(10), 0, dp(10)) })
+        defaultsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        preferences.addView(defaultsContainer)
+        content.addView(preferences)
         content.addView(spacer(20))
-        content.addView(
-            label(
-                "SpeakerHeadphoneSwitchMobile · Android 8.0+",
-                11f,
-                colors.textMuted,
-                Typeface.NORMAL,
-            ).apply { gravity = Gravity.CENTER },
-        )
+        content.addView(label("靜音  →  確認輸出裝置  →  恢復至 33%", 13f, colors.textSecondary, Typeface.BOLD))
+        content.addView(spacer(6))
+        content.addView(label("只調整本 App 音訊，不影響系統音量或其他 App。",
+            13f, colors.textMuted, Typeface.NORMAL))
         return scroll
     }
 
     private fun render(snapshot: RouteSnapshot) {
         val current = snapshot.current
         currentName.text = current?.name ?: "尚未偵測"
-        currentDetail.text = current?.kind?.displayName ?: "請重新掃描音訊輸出裝置"
+        currentIcon.setImageResource(routeIcon(current?.kind ?: RouteKind.OTHER))
+        currentIcon.contentDescription = current?.kind?.displayName
 
         val target = snapshot.toggleTarget
         toggleButton.text = when {
@@ -287,13 +265,13 @@ class MainActivity : Activity(), AudioRouteController.Listener {
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(colors.textMuted)
                     gravity = Gravity.CENTER
-                    isClickable = !snapshot.isBusy
-                    isFocusable = isClickable
+                    isEnabled = !snapshot.isBusy
+                    isFocusable = isEnabled
                     background = rounded(colors.surfaceElevated, colors.line, 1)
-                    setPadding(dp(11), dp(7), dp(11), dp(7))
+                    setPadding(0, 0, 0, 0)
                     setOnClickListener { controller.clearDefault(default.slot) }
                 }
-                row.addView(clear, LinearLayout.LayoutParams(-2, dp(36)))
+                row.addView(clear, LinearLayout.LayoutParams(dp(48), dp(48)))
             }
             defaultsContainer.addView(row)
             if (index != snapshot.defaults.lastIndex) defaultsContainer.addView(spacer(7))
@@ -314,8 +292,8 @@ class MainActivity : Activity(), AudioRouteController.Listener {
                 if (route.isCurrent) colors.accent else colors.line,
                 if (route.isCurrent) 2 else 1,
             )
-            isClickable = !busy && route.isSelectable && !route.isCurrent
-            isFocusable = isClickable
+            isEnabled = !busy && route.isSelectable && !route.isCurrent
+            isFocusable = isEnabled
             alpha = if (route.isSelectable) 1f else 0.5f
             contentDescription = if (route.isCurrent) {
                 "${route.name}，目前使用中"
@@ -324,8 +302,10 @@ class MainActivity : Activity(), AudioRouteController.Listener {
             }
             setOnClickListener { if (!route.isCurrent) controller.select(route.id) }
         }
-        val icon = label(routeIcon(route.kind), 24f, colors.accentStrong, Typeface.NORMAL).apply {
-            gravity = Gravity.CENTER
+        val icon = android.widget.ImageView(this).apply {
+            setImageResource(routeIcon(route.kind))
+            setColorFilter(if (route.isCurrent) colors.accentStrong else colors.textSecondary)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
         }
         row.addView(icon, LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = LinearLayout(this).apply {
@@ -342,19 +322,12 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         if (slot != null) {
             val assigned = defaults.firstOrNull { it.slot == slot }?.route?.id == route.id
             val defaultButton = TextView(this).apply {
-                text = if (assigned) "預設✓" else "設為預設"
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
+                text = if (assigned) "★" else "☆"
+                textSize = 23f
                 setTextColor(if (assigned) colors.accentStrong else colors.textSecondary)
                 gravity = Gravity.CENTER
-                isClickable = !busy
-                isFocusable = isClickable
-                background = rounded(
-                    if (assigned) colors.accentSoft else colors.surfaceElevated,
-                    if (assigned) colors.accent else colors.line,
-                    1,
-                )
-                setPadding(dp(8), dp(7), dp(8), dp(7))
+                isEnabled = !busy
+                isFocusable = true
                 contentDescription = if (assigned) {
                     "清除${slot.title}"
                 } else {
@@ -365,7 +338,7 @@ class MainActivity : Activity(), AudioRouteController.Listener {
                     else controller.setDefault(slot, route.id)
                 }
             }
-            row.addView(defaultButton, LinearLayout.LayoutParams(-2, dp(36)).apply {
+            row.addView(defaultButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
                 marginEnd = dp(6)
             })
         }
@@ -379,28 +352,23 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         return row
     }
 
-    private fun addStep(parent: LinearLayout, number: String, title: String, detail: String) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-            setPadding(0, dp(4), 0, dp(4))
+    private fun waveform(): View = object : View(this@MainActivity) {
+        private val bars = intArrayOf(4, 10, 6, 16, 24, 12, 8, 22, 38, 18, 30, 50, 26, 12)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.accent
+            strokeCap = Paint.Cap.ROUND
         }
-        val badge = label(number, 11f, colors.background, Typeface.BOLD).apply {
-            gravity = Gravity.CENTER
-            background = rounded(colors.accent, Color.TRANSPARENT, 0)
+
+        override fun onDraw(canvas: Canvas) {
+            val pitch = width / (bars.size + 3f)
+            paint.strokeWidth = minOf(dp(3).toFloat(), pitch * 0.6f)
+            bars.forEachIndexed { index, value ->
+                paint.alpha = 50 + index * 13
+                val x = pitch * (index + 1)
+                val half = dp(value) / 2f
+                canvas.drawLine(x, height / 2f - half, x, height / 2f + half, paint)
+            }
         }
-        row.addView(badge, LinearLayout.LayoutParams(dp(34), dp(30)))
-        val copy = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, 0, 0)
-        }
-        copy.addView(label(title, 14f, colors.textPrimary, Typeface.BOLD))
-        copy.addView(
-            label(detail, 12f, colors.textSecondary, Typeface.NORMAL)
-                .also { it.setPadding(0, dp(3), 0, 0) },
-        )
-        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        parent.addView(row)
     }
 
     private fun secondaryButton(text: String, action: () -> Unit): Button {
@@ -457,12 +425,11 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         StatusLevel.INFO -> colors.info
     }
 
-    private fun routeIcon(kind: RouteKind): String = when (kind) {
-        RouteKind.SPEAKER -> "◖))"
-        RouteKind.WIRED_HEADPHONES -> "⌁"
-        RouteKind.BLUETOOTH_SPEAKER -> "◉"
-        RouteKind.BLUETOOTH_HEADPHONES -> "♢"
-        RouteKind.OTHER -> "•"
+    private fun routeIcon(kind: RouteKind): Int = when (kind) {
+        RouteKind.SPEAKER -> R.drawable.ic_volume
+        RouteKind.WIRED_HEADPHONES, RouteKind.BLUETOOTH_HEADPHONES -> R.drawable.ic_headphones
+        RouteKind.BLUETOOTH_SPEAKER -> R.drawable.ic_speaker
+        RouteKind.OTHER -> android.R.drawable.ic_menu_help
     }
 
     private fun defaultSlot(kind: RouteKind): DefaultRouteSlot? = when (kind) {
@@ -514,17 +481,17 @@ class MainActivity : Activity(), AudioRouteController.Listener {
         (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private object UiColors {
-        val background = Color.rgb(0x0B, 0x11, 0x20)
-        val surface = Color.rgb(0x11, 0x1C, 0x33)
-        val surfaceElevated = Color.rgb(0x17, 0x26, 0x42)
-        val surfaceMuted = Color.rgb(0x1B, 0x2B, 0x49)
-        val line = Color.rgb(0x2A, 0x3B, 0x5D)
+        val background = Color.parseColor("#101113")
+        val surface = Color.parseColor("#1C1E21")
+        val surfaceElevated = Color.parseColor("#25272B")
+        val surfaceMuted = Color.parseColor("#1C1E21")
+        val line = Color.parseColor("#393A3D")
         val textPrimary = Color.rgb(0xF8, 0xFA, 0xFC)
-        val textSecondary = Color.rgb(0xB8, 0xC4, 0xD9)
-        val textMuted = Color.rgb(0x82, 0x91, 0xA9)
-        val accent = Color.rgb(0xF5, 0xB5, 0x44)
+        val textSecondary = Color.parseColor("#C2C3C7")
+        val textMuted = Color.parseColor("#A1A3AA")
+        val accent = Color.parseColor("#FFCA64")
         val accentStrong = Color.rgb(0xFF, 0xD1, 0x66)
-        val accentSoft = Color.rgb(0x3B, 0x31, 0x20)
+        val accentSoft = Color.parseColor("#372D1F")
         val success = Color.rgb(0x56, 0xD6, 0xA0)
         val warning = Color.rgb(0xFF, 0xCF, 0x70)
         val error = Color.rgb(0xFF, 0x8C, 0x8C)
