@@ -69,4 +69,16 @@ class RouteSelectionTest {
         assertEquals(unnamed, slot.resolve(listOf(unnamed), unnamed.id, unnamed.name).route)
         assertNull(slot.resolve(listOf(unnamed), "device:11:8", unnamed.name).route)
     }
+
+    @Test fun reusedPortDoesNotStealDefaultFromReconnectedHeadphones() {
+        val replacement = buds.copy(id = "device:11:8", name = "Other Buds")
+        val original = buds.copy(id = "device:22:8")
+        assertNull(slot.resolve(listOf(replacement), replacement.id, buds.name).route)
+        assertEquals(original, slot.resolve(listOf(replacement, original), replacement.id, buds.name).route)
+    }
+
+    @Test fun stableBluetoothIdSurvivesRename() {
+        val renamed = buds.copy(id = "bt:saved:8", name = "Renamed")
+        assertEquals(renamed, slot.resolve(listOf(renamed), renamed.id, buds.name).route)
+    }
 }
