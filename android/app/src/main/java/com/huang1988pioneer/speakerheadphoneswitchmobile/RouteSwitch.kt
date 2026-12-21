@@ -16,7 +16,8 @@ internal fun switchOutput(
     if (!writeVolume(0)) return SwitchResult.STOPPED
     if (route(target) && confirmed(target)) {
         beforeGain()
-        if (writeVolume(level) && confirmed(target)) return SwitchResult.COMPLETED
+        // The output can change while the progress callback refreshes device state.
+        if (confirmed(target) && writeVolume(level) && confirmed(target)) return SwitchResult.COMPLETED
     }
 
     if (!writeVolume(0) || original == null || !route(original) || !confirmed(original)) {

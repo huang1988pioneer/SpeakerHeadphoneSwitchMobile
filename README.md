@@ -2,9 +2,9 @@
 
 一鍵切換本 App 的音訊輸出，支援手機喇叭、有線耳機、藍牙喇叭與藍牙耳機。切換前可以先在目前裝置試聽目標音量。
 
-[下載 Android v1.3.2 測試版 APK](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/download/v1.3.2/SpeakerHeadphoneSwitchMobile-v1.3.2-android-debug-signed.apk) · [版本紀錄與 SHA-256](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/tag/v1.3.2)
+[下載 Android v1.3.3 測試版 APK](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/download/v1.3.3/SpeakerHeadphoneSwitchMobile-v1.3.3-android-debug-signed.apk) · [版本紀錄與 SHA-256](https://github.com/huang1988pioneer/SpeakerHeadphoneSwitchMobile/releases/tag/v1.3.3)
 
-- **Android 8.0 以上**可安裝測試版。v1.3.2 使用 CI 臨時 Debug 簽章。若與舊版簽章不同，請先記下偏好設定再解除安裝舊版，解除安裝會清除本機資料。
+- **Android 8.0 以上**可安裝測試版。v1.3.3 使用 CI 臨時 Debug 簽章。若與舊版簽章不同，請先記下偏好設定再解除安裝舊版，解除安裝會清除本機資料。
 - **iOS 16.0 以上**提供 SwiftUI 原始碼，需自行使用 Xcode 建置。
 - **只控制本 App**。若要切換 Spotify、YouTube 等其他 App 的輸出，請使用系統輸出選擇器。
 
@@ -55,7 +55,7 @@ cd android
 
 ### 自動發布 Android 測試版
 
-更新 Android 的 `versionName` 與 `versionCode` 後，推送對應的新標籤（例如 `v1.3.2`）。GitHub Actions 會執行單元測試、Lint 和 Debug 建置。若 APK 版本與標籤不符或 Lint 回報錯誤，發布會中止。通過後，GitHub Release 會附上 APK 與 `SHA256SUMS.txt`。
+更新 Android 的 `versionName` 與 `versionCode` 後，推送對應的新標籤（例如 `v1.3.3`）。GitHub Actions 會執行單元測試、Lint 和 Debug 建置。若 APK 版本與標籤不符或 Lint 回報錯誤，發布會中止。通過後，GitHub Release 會附上 APK 與 `SHA256SUMS.txt`。
 
 一般分支推送不會發版。每次建置使用臨時 Debug 簽章，簽章不同的版本無法直接覆蓋安裝。
 

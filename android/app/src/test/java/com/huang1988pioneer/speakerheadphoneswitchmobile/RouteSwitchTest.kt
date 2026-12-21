@@ -47,4 +47,17 @@ class RouteSwitchTest {
         assertEquals(buds, active)
         assertEquals(0, volume)
     }
+
+    @Test fun disconnectDuringProgressUpdateNeverAppliesHeadphoneLevelToPhone() {
+        var active = phone
+        val writes = mutableListOf<Pair<AudioRoute, Int>>()
+        val result = switchOutput(phone, buds, 21, 75,
+            writeVolume = { writes.add(active to it); true },
+            route = { active = it; true },
+            confirmed = { active == it },
+            beforeGain = { active = phone },
+        )
+        assertEquals(SwitchResult.RESTORED, result)
+        assertEquals(listOf(phone to 21), writes.filter { it.second > 0 })
+    }
 }
