@@ -81,4 +81,19 @@ class RouteSelectionTest {
         val renamed = buds.copy(id = "bt:saved:8", name = "Renamed")
         assertEquals(renamed, slot.resolve(listOf(renamed), renamed.id, buds.name).route)
     }
+
+    @Test fun genericBluetoothSpeakerCannotReplaceThePhoneSpeaker() {
+        for (name in listOf("客廳藍牙喇叭", "Bluetooth Speaker")) {
+            val kind = AudioRouteClassifier.classify(android.media.AudioDeviceInfo.TYPE_UNKNOWN, name)
+            val box = AudioRoute("box", name, kind, 0)
+            assertEquals(RouteKind.BLUETOOTH_SPEAKER, kind)
+            assertNull(DefaultRouteSlot.SPEAKER.resolve(listOf(box), box.id, name).route)
+            assertEquals(box, snapshot(buds, phone, buds, box).copy(bluetoothSpeaker = true).toggleTarget)
+        }
+    }
+
+    @Test fun explicitHeadphoneNameOutranksSpeakerBrandHint() {
+        val kind = AudioRouteClassifier.classify(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "Echo 藍牙耳機")
+        assertEquals(RouteKind.BLUETOOTH_HEADPHONES, kind)
+    }
 }

@@ -33,7 +33,7 @@ object AudioRouteClassifier {
         val name = productName?.toString().orEmpty()
         val normalized = name.lowercase(Locale.ROOT)
         val headphoneTokens = listOf(
-            "headphone", "headset", "earbud", "airpod", "buds", "quietcomfort",
+            "headphone", "headset", "earphone", "耳機", "耳塞", "earbud", "airpod", "buds", "quietcomfort",
             "wh-", "wf-", "momentum", "freebuds", "galaxy buds", "pixel buds",
         )
         if (headphoneTokens.any { normalized.contains(it) }) return RouteKind.BLUETOOTH_HEADPHONES
@@ -62,7 +62,9 @@ object AudioRouteClassifier {
         if (name.contains("speaker") || name.contains("soundbar") ||
             name.contains("loudspeaker") || value.contains("喇叭")
         ) {
-            return RouteKind.SPEAKER
+            return if (name.contains("bluetooth") || name.contains("藍牙")) {
+                RouteKind.BLUETOOTH_SPEAKER
+            } else RouteKind.SPEAKER
         }
         return RouteKind.OTHER
     }
